@@ -595,7 +595,11 @@
 
   function cleanZona() {
     document.querySelectorAll(".card").forEach((card) => {
-      if (!card.isConnected || !zonaCardIsHidden(card)) return;
+      if (!card.isConnected) return;
+      // Skip wrapper cards that contain nested .card elements (e.g. the
+      // categories panel) — only leaf cards are torrent/category entries.
+      if (card.querySelector(".card")) return;
+      if (!zonaCardIsHidden(card)) return;
       const column = card.parentElement;
       if (column && typeof column.className === "string" && column.className.includes("col-")) {
         column.remove();
@@ -603,6 +607,24 @@
         card.remove();
       }
     });
+  }
+
+  function checkZonaIntegrity() {
+    if (siteChangeFlagged) return;
+
+    // Only judge pages that actually show torrent entries; empty or
+    // fully-filtered listings have nothing to compare against.
+    const torrentLinks = document.querySelectorAll('a[href*="/details/"]').length;
+    if (!torrentLinks) return;
+
+    const hooksAlive =
+      document.querySelectorAll(".card").length > 0 &&
+      (document.querySelectorAll('a[href*="/browse/"]').length > 0 ||
+        !!document.querySelector("img.tcard-cover, .card-title-link"));
+
+    if (!hooksAlive) {
+      flagSiteChange("zona51.to card/browse markup hooks missing");
+    }
   }
 
   function clean() {
@@ -615,7 +637,10 @@
       promoteDownloadButtons();
       checkSiteIntegrity();
     }
-    if (IS_ZONA) cleanZona();
+    if (IS_ZONA) {
+      cleanZona();
+      checkZonaIntegrity();
+    }
   }
 
   clean();
