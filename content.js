@@ -56,19 +56,38 @@
     if (tipImg) tipImg.removeAttribute("src");
   }
 
+  function decodeEntities(value) {
+    return value
+      .replace(/&quot;/g, '"')
+      .replace(/&#0?39;/g, "'")
+      .replace(/&apos;/g, "'")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+  }
+
   function extractImageSrc(overlibHtml) {
     if (!overlibHtml) return null;
-    // Fast path: avoid DOMParser on every hover
-    const match = overlibHtml.match(/src\s*=\s*(?:&quot;|"|')([^"'&\s>]+)/i);
-    if (match?.[1]) {
-      return match[1]
-        .replace(/&amp;/g, "&")
-        .replace(/&lt;/g, "<")
-        .replace(/&gt;/g, ">")
-        .replace(/&#39;/g, "'");
-    }
+    // Fast path: avoid DOMParser on every hover. The (?:^|\s) guard keeps us
+    // from matching inside other attribute names such as data-src=.
+    const match = overlibHtml.match(
+      /(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
+    );
+    const raw = match?.[1] ?? match?.[2] ?? match?.[3];
+    if (raw) return decodeEntities(raw);
     const doc = new DOMParser().parseFromString(overlibHtml, "text/html");
     return doc.querySelector("img[src]")?.getAttribute("src") || null;
+  }
+
+  // Cached per-link extraction so repeated clean() passes don't re-parse.
+  function overlibSrcFor(link) {
+    if (!link) return null;
+    if (link.dataset.p2pOverlibSrc !== undefined) {
+      return link.dataset.p2pOverlibSrc || null;
+    }
+    const src = extractImageSrc(link.getAttribute("data-overlib"));
+    link.dataset.p2pOverlibSrc = src || "";
+    return src;
   }
 
   function findPosterSrc(fromEl) {
@@ -86,8 +105,12 @@
       [...scope.querySelectorAll("a.torrent-list-meta-link[data-overlib]")].find((a) =>
         /src\s*=/i.test(a.getAttribute("data-overlib") || "")
       );
+    const overlibLink =
+      [...scope.querySelectorAll("a[data-overlib]")].find((a) =>
+        /src\s*=/i.test(a.getAttribute("data-overlib") || "")
+      );
 
-    const src = extractImageSrc(posterLink?.getAttribute("data-overlib"));
+    const src = overlibSrcFor(posterLink) || overlibSrcFor(overlibLink);
     if (src && row) row.dataset.p2pPosterSrc = src;
     return src;
   }
@@ -117,7 +140,10 @@
 
   function showTipFor(el) {
     const src = findPosterSrc(el);
-    if (!src) return;
+    if (!src) {
+      hideTip();
+      return;
+    }
 
     const tipEl = ensureTip();
     if (tipImg.getAttribute("src") !== src) tipImg.src = src;
@@ -131,8 +157,15 @@
 
   function onPreviewEnter(event) {
     const target = event.currentTarget;
-    pointerX = event.clientX;
-    pointerY = event.clientY;
+    if (typeof event.clientX === "number") {
+      pointerX = event.clientX;
+      pointerY = event.clientY;
+    } else {
+      // Focus has no pointer coordinates; anchor the tip to the element.
+      const rect = target.getBoundingClientRect();
+      pointerX = rect.left;
+      pointerY = rect.top;
+    }
     activeTarget = target;
     showTipFor(target);
   }
@@ -192,7 +225,7 @@
     document
       .querySelectorAll("a.torrent-list-meta-link[data-overlib]")
       .forEach((link) => {
-        const src = extractImageSrc(link.getAttribute("data-overlib"));
+        const src = overlibSrcFor(link);
         if (src) preloadSrc(src);
       });
   }
@@ -253,6 +286,20 @@
     }
   }
 
+  // CSS hides any row whose link carries a hidden category id; match that
+  // here so rows without a .torrent-index__category-image are also removed
+  // from the DOM (not just visually hidden) along with their preview rows.
+  function removeRowsByCategoryLink() {
+    const links = document.querySelectorAll('tr.torrent-index__row a[href*="category="]');
+    for (const link of links) {
+      const categoryId = categoryIdFromHref(link.getAttribute("href"));
+      if (categoryId == null || !HIDE_CATEGORY_IDS.has(categoryId)) continue;
+
+      const row = link.closest("tr");
+      if (row?.isConnected) removeRowWithPreview(row);
+    }
+  }
+
   function wireCategoryAutoSubmit() {
     document
       .querySelectorAll('form.torrent-index__filters select.torrent-index__select[name="category"]')
@@ -271,6 +318,7 @@
   function clean() {
     removeRecommendedBlocks();
     removeRowsByCategoryAlt();
+    removeRowsByCategoryLink();
     wirePreviewHover();
     wireCategoryAutoSubmit();
     preloadAllPosterImages();

@@ -13,5 +13,6 @@
       "run_at": "document_idle",
       "css": ["content.css"]
     }
-  ]
+  ],
+  "minimum_chrome_version": "105"
 }

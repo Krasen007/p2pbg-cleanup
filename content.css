@@ -5,21 +5,17 @@
 }
 
 tr.torrent-index__row:has(img[alt="XXX"]),
-tr.torrent-index__row:has(img[alt="XXX Pictures"]),
+tr.torrent-index__row:has(img[alt^="XXX "]),
 tr.torrent-index__row:has(img[alt="BG Amateurs"]),
 tr.torrent-index__row:has(img[alt="Hentai"]),
-tr.torrent-index__row:has(img[alt="XXX 4K"]),
-tr.torrent-index__row:has(img[alt="XXX VR"]),
-tr.torrent-index__row:has(img[alt="XXX OF"]),
-tr.torrent-index__row:has(img[alt="XXX HD"]),
-tr.torrent-index__row:has(a[href*="category=13"]),
-tr.torrent-index__row:has(a[href*="category=32"]),
-tr.torrent-index__row:has(a[href*="category=48"]),
-tr.torrent-index__row:has(a[href*="category=53"]),
-tr.torrent-index__row:has(a[href*="category=54"]),
-tr.torrent-index__row:has(a[href*="category=56"]),
-tr.torrent-index__row:has(a[href*="category=61"]),
-tr.torrent-index__row:has(a[href*="category=66"]) {
+tr.torrent-index__row:has(a[href*="category=13&"], a[href$="category=13"]),
+tr.torrent-index__row:has(a[href*="category=32&"], a[href$="category=32"]),
+tr.torrent-index__row:has(a[href*="category=48&"], a[href$="category=48"]),
+tr.torrent-index__row:has(a[href*="category=53&"], a[href$="category=53"]),
+tr.torrent-index__row:has(a[href*="category=54&"], a[href$="category=54"]),
+tr.torrent-index__row:has(a[href*="category=56&"], a[href$="category=56"]),
+tr.torrent-index__row:has(a[href*="category=61&"], a[href$="category=61"]),
+tr.torrent-index__row:has(a[href*="category=66&"], a[href$="category=66"]) {
   display: none !important;
 }
 
