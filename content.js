@@ -1,9 +1,18 @@
 (() => {
   "use strict";
 
-  // Add more alts here if you want other categories stripped too
-  // e.g. "XXX", "XXX HD", "XXX VR"
-  const HIDE_ALT_TEXTS = new Set(["XXX 4K", "XXX"]);
+  // All categories under the site's XXX filter group
+  const HIDE_ALT_TEXTS = new Set([
+    "XXX",
+    "XXX Pictures",
+    "BG Amateurs",
+    "Hentai",
+    "XXX 4K",
+    "XXX VR",
+    "XXX OF",
+    "XXX HD",
+  ]);
+  const HIDE_CATEGORY_IDS = new Set(["13", "32", "48", "53", "54", "56", "61", "66"]);
 
   const RECOMMENDED_SELECTORS = [
     "section.torrent-index__table-shell--recommended",
@@ -12,70 +21,93 @@
     "#bodyarea > table > tbody > tr > td:nth-child(4) > div.torrent-index > section.torrent-index__table-shell.torrent-index__table-shell--recommended > div > table",
   ];
 
-  const HOVER_DELAY_MS = 120;
   const PREVIEW_WIDTH = 280;
+  const POINTER_OFFSET_X = 16;
+  const POINTER_OFFSET_Y = 16;
 
-  let hoverTimer = null;
-  let activeTitle = null;
+  let activeTarget = null;
   let tip = null;
+  let tipImg = null;
+  let pointerX = 0;
+  let pointerY = 0;
+  const preloadedSrcs = new Set();
 
   function ensureTip() {
     if (tip) return tip;
     tip = document.createElement("div");
     tip.id = "p2pbg-cleanup-preview";
     tip.setAttribute("aria-hidden", "true");
+
+    tipImg = document.createElement("img");
+    tipImg.alt = "";
+    tipImg.width = PREVIEW_WIDTH;
+    tipImg.decoding = "async";
+    tip.appendChild(tipImg);
+
     document.documentElement.appendChild(tip);
     return tip;
   }
 
   function hideTip() {
-    if (hoverTimer) {
-      clearTimeout(hoverTimer);
-      hoverTimer = null;
-    }
-    activeTitle = null;
+    activeTarget = null;
     const el = tip || document.getElementById("p2pbg-cleanup-preview");
     if (!el) return;
     el.classList.remove("is-visible");
-    el.innerHTML = "";
+    if (tipImg) tipImg.removeAttribute("src");
   }
 
   function extractImageSrc(overlibHtml) {
     if (!overlibHtml) return null;
+    // Fast path: avoid DOMParser on every hover
+    const match = overlibHtml.match(/src\s*=\s*(?:&quot;|"|')([^"'&\s>]+)/i);
+    if (match?.[1]) {
+      return match[1]
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&#39;/g, "'");
+    }
     const doc = new DOMParser().parseFromString(overlibHtml, "text/html");
-    const img = doc.querySelector("img[src]");
-    return img?.getAttribute("src") || null;
+    return doc.querySelector("img[src]")?.getAttribute("src") || null;
   }
 
-  function findPosterOverlib(titleLink) {
-    const name = titleLink.closest(".torrent-index__name") || titleLink.parentElement;
-    if (!name) return null;
+  function findPosterSrc(fromEl) {
+    const row = fromEl.closest("tr.torrent-index__row") || fromEl.closest("tr");
+    if (row?.dataset.p2pPosterSrc) return row.dataset.p2pPosterSrc;
+
+    const scope =
+      row?.querySelector(".torrent-index__name") ||
+      fromEl.closest(".torrent-index__name") ||
+      fromEl.parentElement;
+    if (!scope) return null;
 
     const posterLink =
-      name.querySelector("a.torrent-list-meta-link:has(img.torrent-list-meta-icon--poster)") ||
-      [...name.querySelectorAll("a.torrent-list-meta-link[data-overlib]")].find((a) =>
-        /<img[\s\S]*src=/i.test(a.getAttribute("data-overlib") || "")
+      scope.querySelector("a.torrent-list-meta-link:has(img.torrent-list-meta-icon--poster)") ||
+      [...scope.querySelectorAll("a.torrent-list-meta-link[data-overlib]")].find((a) =>
+        /src\s*=/i.test(a.getAttribute("data-overlib") || "")
       );
 
-    return posterLink?.getAttribute("data-overlib") || null;
+    const src = extractImageSrc(posterLink?.getAttribute("data-overlib"));
+    if (src && row) row.dataset.p2pPosterSrc = src;
+    return src;
   }
 
-  function positionTip(anchor, tipEl) {
-    const rect = anchor.getBoundingClientRect();
-    const tipRect = tipEl.getBoundingClientRect();
-    const gap = 12;
-    const margin = 8;
+  function positionTipAtPointer() {
+    const tipEl = ensureTip();
+    if (!tipEl.classList.contains("is-visible")) return;
 
-    let left = rect.right + gap;
-    let top = rect.top;
+    const tipRect = tipEl.getBoundingClientRect();
+    const margin = 8;
+    let left = pointerX + POINTER_OFFSET_X;
+    let top = pointerY + POINTER_OFFSET_Y;
 
     if (left + tipRect.width > window.innerWidth - margin) {
-      left = rect.left - tipRect.width - gap;
+      left = pointerX - tipRect.width - POINTER_OFFSET_X;
     }
     if (left < margin) left = margin;
 
     if (top + tipRect.height > window.innerHeight - margin) {
-      top = window.innerHeight - tipRect.height - margin;
+      top = pointerY - tipRect.height - POINTER_OFFSET_Y;
     }
     if (top < margin) top = margin;
 
@@ -83,44 +115,48 @@
     tipEl.style.top = `${Math.round(top)}px`;
   }
 
-  function showTipForTitle(titleLink) {
-    const overlibHtml = findPosterOverlib(titleLink);
-    const src = extractImageSrc(overlibHtml);
+  function showTipFor(el) {
+    const src = findPosterSrc(el);
     if (!src) return;
 
     const tipEl = ensureTip();
-    tipEl.innerHTML = "";
-
-    const img = document.createElement("img");
-    img.src = src;
-    img.alt = "";
-    img.width = PREVIEW_WIDTH;
-    img.decoding = "async";
-    tipEl.appendChild(img);
-
+    if (tipImg.getAttribute("src") !== src) tipImg.src = src;
     tipEl.classList.add("is-visible");
+    positionTipAtPointer();
 
-    const place = () => positionTip(titleLink, tipEl);
-    if (img.complete) place();
-    else img.addEventListener("load", place, { once: true });
-    place();
+    if (!tipImg.complete) {
+      tipImg.addEventListener("load", positionTipAtPointer, { once: true });
+    }
   }
 
-  function onTitleEnter(event) {
-    const titleLink = event.currentTarget;
-    if (activeTitle === titleLink) return;
-
-    hideTip();
-    activeTitle = titleLink;
-    hoverTimer = setTimeout(() => {
-      if (activeTitle === titleLink) showTipForTitle(titleLink);
-    }, HOVER_DELAY_MS);
+  function onPreviewEnter(event) {
+    const target = event.currentTarget;
+    pointerX = event.clientX;
+    pointerY = event.clientY;
+    activeTarget = target;
+    showTipFor(target);
   }
 
-  function onTitleLeave(event) {
-    const related = event.relatedTarget;
-    if (related && (related === tip || tip?.contains(related))) return;
+  function onPreviewMove(event) {
+    pointerX = event.clientX;
+    pointerY = event.clientY;
+    if (activeTarget === event.currentTarget) positionTipAtPointer();
+  }
+
+  function onPreviewLeave() {
     hideTip();
+  }
+
+  function bindPreviewHover(el, { focusable = false } = {}) {
+    if (el.dataset.p2pPreviewBound === "1") return;
+    el.dataset.p2pPreviewBound = "1";
+    el.addEventListener("mouseenter", onPreviewEnter);
+    el.addEventListener("mousemove", onPreviewMove);
+    el.addEventListener("mouseleave", onPreviewLeave);
+    if (focusable) {
+      el.addEventListener("focus", onPreviewEnter);
+      el.addEventListener("blur", hideTip);
+    }
   }
 
   function isTitleLink(anchor) {
@@ -131,15 +167,34 @@
     return true;
   }
 
-  function wireTitleHover() {
+  function wirePreviewHover() {
     document.querySelectorAll(".torrent-index__name > a[href]").forEach((link) => {
-      if (!isTitleLink(link) || link.dataset.p2pPreviewBound === "1") return;
-      link.dataset.p2pPreviewBound = "1";
-      link.addEventListener("mouseenter", onTitleEnter);
-      link.addEventListener("mouseleave", onTitleLeave);
-      link.addEventListener("focus", onTitleEnter);
-      link.addEventListener("blur", hideTip);
+      if (!isTitleLink(link)) return;
+      bindPreviewHover(link, { focusable: true });
     });
+
+    document.querySelectorAll("img.torrent-index__category-image").forEach((img) => {
+      bindPreviewHover(img);
+    });
+  }
+
+  function preloadSrc(src) {
+    if (!src || preloadedSrcs.has(src)) return;
+    preloadedSrcs.add(src);
+
+    const img = new Image();
+    img.decoding = "async";
+    img.loading = "eager";
+    img.src = src;
+  }
+
+  function preloadAllPosterImages() {
+    document
+      .querySelectorAll("a.torrent-list-meta-link[data-overlib]")
+      .forEach((link) => {
+        const src = extractImageSrc(link.getAttribute("data-overlib"));
+        if (src) preloadSrc(src);
+      });
   }
 
   function removeRecommendedBlocks() {
@@ -151,35 +206,58 @@
     }
   }
 
+  function categoryIdFromHref(href) {
+    if (!href) return null;
+    try {
+      const url = new URL(href, location.origin);
+      return url.searchParams.get("category");
+    } catch {
+      const match = href.match(/[?&]category=(\d+)/);
+      return match?.[1] || null;
+    }
+  }
+
+  function shouldHideCategoryImage(img) {
+    const alt = (img.alt || "").trim();
+    if (HIDE_ALT_TEXTS.has(alt) || /^XXX\b/i.test(alt)) return true;
+
+    const link = img.closest("a[href]");
+    const categoryId = categoryIdFromHref(link?.getAttribute("href"));
+    return categoryId != null && HIDE_CATEGORY_IDS.has(categoryId);
+  }
+
+  function removeRowWithPreview(row) {
+    const previewId = row.getAttribute("data-preview-card");
+    const next = row.nextElementSibling;
+    if (
+      next &&
+      (next.classList.contains("torrent-index__preview-row") ||
+        (previewId && next.id === previewId))
+    ) {
+      next.remove();
+    }
+    row.remove();
+  }
+
   function removeRowsByCategoryAlt() {
-    const images = document.querySelectorAll("img.torrent-index__category-image[alt]");
+    const images = document.querySelectorAll("img.torrent-index__category-image");
     for (const img of images) {
-      if (!HIDE_ALT_TEXTS.has(img.alt.trim())) continue;
+      if (!shouldHideCategoryImage(img)) continue;
 
       const row = img.closest("tr.torrent-index__row") || img.closest("tr");
       if (!row) {
         img.remove();
         continue;
       }
-
-      const previewId = row.getAttribute("data-preview-card");
-      const next = row.nextElementSibling;
-      if (
-        next &&
-        (next.classList.contains("torrent-index__preview-row") ||
-          (previewId && next.id === previewId))
-      ) {
-        next.remove();
-      }
-
-      row.remove();
+      removeRowWithPreview(row);
     }
   }
 
   function clean() {
     removeRecommendedBlocks();
     removeRowsByCategoryAlt();
-    wireTitleHover();
+    wirePreviewHover();
+    preloadAllPosterImages();
   }
 
   clean();
