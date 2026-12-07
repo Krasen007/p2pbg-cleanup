@@ -1,0 +1,10 @@
+/* Instant hide before JS runs (avoids flash of unwanted content) */
+.torrent-index__table-shell--recommended,
+.torrent-index__table--recommended {
+  display: none !important;
+}
+
+tr.torrent-index__row:has(img[alt="XXX"]),
+tr.torrent-index__row:has(img[alt="XXX 4K"]) {
+  display: none !important;
+}

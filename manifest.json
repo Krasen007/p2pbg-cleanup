@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "P2PBG Cleanup",
+  "version": "1.0.0",
+  "description": "Hides annoying blocks on p2pbg.com (recommended table, XXX 4K rows).",
+  "content_scripts": [
+    {
+      "matches": [
+        "*://www.p2pbg.com/*",
+        "*://p2pbg.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "css": ["content.css"]
+    }
+  ]
+}
