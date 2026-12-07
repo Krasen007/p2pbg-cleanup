@@ -48,6 +48,14 @@ tr.torrent-index__row:has(a[href*="category=66&"], a[href$="category=66"]) {
   transform: none !important;
 }
 
+/* Visual alarm: the site markup/API drifted from what the extension
+   expects — paint the page pink so the breakage is obvious. */
+.p2pbg-site-changed,
+.p2pbg-site-changed body,
+.p2pbg-site-changed #bodyarea {
+  background: pink !important;
+}
+
 /* Primary download button promoted from preview toolbar into the Свали column */
 td:nth-child(3) > a.p2pbg-cleanup-download.torrent-preview-action {
   display: inline-flex;

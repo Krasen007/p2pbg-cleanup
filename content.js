@@ -349,6 +349,10 @@
   const DOWNLOAD_FETCH_CONCURRENCY = 6;
   const DOWNLOAD_FETCH_TIMEOUT_MS = 15000;
   const DOWNLOAD_MAX_TRIES = 3;
+  // Consecutive OK preview responses without a primary action button —
+  // a high count means the preview API markup changed site-wide.
+  const PREVIEW_API_MISSING_PRIMARY_LIMIT = 8;
+  let previewApiMissingPrimary = 0;
   let downloadPromoteQueue = Promise.resolve();
 
   function getDownloadCell(row) {
@@ -436,12 +440,20 @@
       }
       const data = await res.json();
       const primary = extractPrimaryAction(data?.content || "");
-      if (primary && row.isConnected && promotePrimaryIntoRow(row, primary)) {
-        downloadPromoteDone.add(hash);
-        downloadPromoteTries.delete(hash);
+      if (primary) {
+        previewApiMissingPrimary = 0;
+        if (row.isConnected && promotePrimaryIntoRow(row, primary)) {
+          downloadPromoteDone.add(hash);
+          downloadPromoteTries.delete(hash);
+          return;
+        }
       } else {
-        noteDownloadPromoteFailure(hash);
+        previewApiMissingPrimary += 1;
+        if (previewApiMissingPrimary >= PREVIEW_API_MISSING_PRIMARY_LIMIT) {
+          flagSiteChange("preview API no longer returns a primary action");
+        }
       }
+      noteDownloadPromoteFailure(hash);
     } catch {
       // Keep the original marketplace link on failure.
       noteDownloadPromoteFailure(hash);
@@ -507,6 +519,52 @@
       .then(schedulePosterPreload, schedulePosterPreload);
   }
 
+  // Visual alarm: when the site's markup or API drift from what this
+  // extension expects, paint the page pink so the breakage is obvious.
+  let siteChangeFlagged = false;
+  function flagSiteChange(reason) {
+    if (siteChangeFlagged) return;
+    siteChangeFlagged = true;
+    document.documentElement.classList.add("p2pbg-site-changed");
+    console.warn("[P2PBG Cleanup] Site may have changed:", reason);
+  }
+
+  function checkSiteIntegrity() {
+    if (siteChangeFlagged) return;
+
+    const indexForm = document.querySelector(
+      'form select[name="category"], form.torrent-index__filters'
+    );
+    const indexRows = document.querySelectorAll("tr.torrent-index__row");
+    const nameCells = document.querySelectorAll(".torrent-index__name");
+    const catImages = document.querySelectorAll("img.torrent-index__category-image");
+
+    // Not a torrent index page (login, profile, details, etc.) — skip.
+    if (
+      !indexForm &&
+      !indexRows.length &&
+      !nameCells.length &&
+      !catImages.length &&
+      !document.querySelector("tr.torrent-index__preview-row")
+    ) {
+      return;
+    }
+
+    // Index page rendered but every markup hook we rely on is gone —
+    // the site likely renamed its classes/structure.
+    const hooksAlive =
+      indexRows.length > 0 ||
+      nameCells.length > 0 ||
+      catImages.length > 0 ||
+      !!document.querySelector(
+        "tr.torrent-index__row[data-preview-card], select.torrent-index__select[name='category']"
+      );
+
+    if (!hooksAlive) {
+      flagSiteChange("torrent index markup hooks missing");
+    }
+  }
+
   function clean() {
     removeRecommendedBlocks();
     removeRowsByCategoryAlt();
@@ -514,6 +572,7 @@
     wirePreviewHover();
     wireCategoryAutoSubmit();
     promoteDownloadButtons();
+    checkSiteIntegrity();
   }
 
   clean();
