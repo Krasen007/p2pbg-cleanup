@@ -526,7 +526,6 @@
     if (siteChangeFlagged) return;
     siteChangeFlagged = true;
     document.documentElement.classList.add("p2pbg-site-changed");
-    console.warn("[P2PBG Cleanup] Site may have changed:", reason);
   }
 
   function checkSiteIntegrity() {

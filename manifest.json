@@ -2,7 +2,15 @@
   "manifest_version": 3,
   "name": "P2PBG Cleanup",
   "version": "1.0.0",
-  "description": "Hides annoying blocks on p2pbg.com (recommended table, XXX 4K rows).",
+  "description": "Clean up p2pbg.com listings: hide unwanted categories, show poster previews, and add direct download buttons.",
+  "icons": {
+    "16": "icon.png",
+    "48": "icon.png",
+    "128": "icon.png"
+  },
+  "action": {
+    "default_icon": "icon.png"
+  },
   "host_permissions": [
     "*://www.p2pbg.com/*",
     "*://p2pbg.com/*"
