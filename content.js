@@ -253,10 +253,26 @@
     }
   }
 
+  function wireCategoryAutoSubmit() {
+    document
+      .querySelectorAll('form.torrent-index__filters select.torrent-index__select[name="category"]')
+      .forEach((select) => {
+        if (select.dataset.p2pAutoSubmitBound === "1") return;
+        select.dataset.p2pAutoSubmitBound = "1";
+        select.addEventListener("change", () => {
+          const form = select.closest("form");
+          if (!form) return;
+          if (typeof form.requestSubmit === "function") form.requestSubmit();
+          else form.submit();
+        });
+      });
+  }
+
   function clean() {
     removeRecommendedBlocks();
     removeRowsByCategoryAlt();
     wirePreviewHover();
+    wireCategoryAutoSubmit();
     preloadAllPosterImages();
   }
 
