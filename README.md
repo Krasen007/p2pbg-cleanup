@@ -1,6 +1,8 @@
 # P2PBG Cleanup
 
-A Chrome/Edge (Manifest V3) extension that cleans up [p2pbg.com](https://www.p2pbg.com) torrent listings.
+A Chrome/Edge (Manifest V3) extension that cleans up torrent index sites — currently **p2pbg.com** and **zona51.to**.
+
+## p2pbg.com
 
 - **Hides selected categories** - removes rows for XXX, XXX Pictures, BG Amateurs, Hentai, XXX 4K, XXX VR, XXX OF and XXX HD (matched by category name *and* category id), including their preview rows, and auto-submits the category filter on change.
 - **Blocks hidden category images** - `declarativeNetRequest` rules prevent hidden category icons (`xxx*.png`, `hentai*.png`, `*amateur*.png`, `xxhd*.png` under `images/categories/` and `images/smCategories/`) from being fetched.
@@ -26,9 +28,14 @@ What it does:
 - Replaces the marketplace "Купи" button with the real primary download button from the site's preview API.
 - Turns the page pink and logs a console warning when p2pbg.com markup/API changes break expected selectors, making failures visible.
 
+## zona51.to
+
+- **Hides the XXX category** - removes any `.card` whose breadcrumb links to `/browse/?c=10` or its subcategories `?sc=34`–`38`, plus cards using the `covers/nsfw.png` placeholder. The whole grid column is removed so the layout stays clean.
+- **Blocks the NSFW cover image** - `declarativeNetRequest` blocks `zona51.to/covers/nsfw.png` so it is never downloaded.
+
 Permissions:
-- `declarativeNetRequest`: blocks requests for hidden category icon images on p2pbg.com.
-- Host access (`*://www.p2pbg.com/*`, `*://p2pbg.com/*`): required to run the content script and fetch preview data on listing pages.
+- `declarativeNetRequest`: blocks requests for hidden category/cover images on p2pbg.com and zona51.to.
+- Host access (`*.p2pbg.com`, `*.zona51.to`): required to run the content script and fetch preview data on listing pages.
 
 Privacy:
 - No analytics, no ads, no external servers.
@@ -72,6 +79,6 @@ Compress-Archive -Path .\manifest.json,.\content.js,.\content.css,.\rules.json,.
 
 ## Notes
 
-- The extension only matches `*.p2pbg.com` pages.
+- The extension only runs on `*.p2pbg.com` and `*.zona51.to` pages.
 - `declarativeNetRequest` is used only for static block rules shipped with the extension; no `webRequest` permission is needed.
-- If the site changes its markup, expect the pink background - update selectors in `content.js` / `HIDE_CATEGORY_IDS` / `HIDE_ALT_TEXTS` and the `regexFilter` in `rules.json`.
+- If a site changes its markup, expect the pink background on p2pbg.com - update selectors in `content.js` / `HIDE_CATEGORY_IDS` / `HIDE_ALT_TEXTS`, the `regexFilter` in `rules.json`, or the zona51.to card/category logic.

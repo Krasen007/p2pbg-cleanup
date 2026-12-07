@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "P2PBG Cleanup",
   "version": "1.0.0",
-  "description": "Clean up p2pbg.com listings: hide unwanted categories, show poster previews, and add direct download buttons.",
+  "description": "Clean up torrent site listings: hide XXX categories, block their images, poster previews and direct download buttons on p2pbg.com and zona51.to.",
   "icons": {
     "16": "icon.png",
     "48": "icon.png",
@@ -13,7 +13,9 @@
   },
   "host_permissions": [
     "*://www.p2pbg.com/*",
-    "*://p2pbg.com/*"
+    "*://p2pbg.com/*",
+    "*://zona51.to/*",
+    "*://www.zona51.to/*"
   ],
   "permissions": ["declarativeNetRequest"],
   "declarative_net_request": {
@@ -29,7 +31,9 @@
     {
       "matches": [
         "*://www.p2pbg.com/*",
-        "*://p2pbg.com/*"
+        "*://p2pbg.com/*",
+        "*://zona51.to/*",
+        "*://www.zona51.to/*"
       ],
       "js": ["content.js"],
       "run_at": "document_idle",

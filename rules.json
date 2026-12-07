@@ -7,5 +7,14 @@
       "regexFilter": "^https?://(www\\.)?p2pbg\\.com/.*/images/(sm)?[Cc]ategories/([Xx][Xx][Xx][^/?]*|[Xx][Xx][Hh][Dd][^/?]*|[Hh]entai[^/?]*|[^/?]*[Aa]mateur[^/?]*)\\.png",
       "resourceTypes": ["image"]
     }
+  },
+  {
+    "id": 2,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||zona51.to/covers/nsfw.png*",
+      "resourceTypes": ["image"]
+    }
   }
 ]
