@@ -342,9 +342,13 @@
   // Replace the marketplace "Свали" cell with the real primary download
   // button from /api/torrent/preview/{hash} (same as the open submenu toolbar).
   const downloadPromoteDone = new Set();
-  const downloadPromoteAttempted = new Set();
   const downloadPromoteInFlight = new Set();
+  // hash -> { tries, nextAt }: failed fetches retry with backoff instead of
+  // being permanently abandoned (e.g. a transient 429/500).
+  const downloadPromoteTries = new Map();
   const DOWNLOAD_FETCH_CONCURRENCY = 6;
+  const DOWNLOAD_FETCH_TIMEOUT_MS = 15000;
+  const DOWNLOAD_MAX_TRIES = 3;
   let downloadPromoteQueue = Promise.resolve();
 
   function getDownloadCell(row) {
@@ -360,14 +364,15 @@
   }
 
   function promotePrimaryIntoRow(row, primaryEl) {
-    if (!row || !primaryEl || row.dataset.p2pDownloadPromoted === "1") return;
+    if (!row || !primaryEl || row.dataset.p2pDownloadPromoted === "1") return false;
     const cell = getDownloadCell(row);
-    if (!cell) return;
+    if (!cell) return false;
 
     const clone = primaryEl.cloneNode(true);
     clone.classList.add("p2pbg-cleanup-download");
     cell.replaceChildren(clone);
     row.dataset.p2pDownloadPromoted = "1";
+    return true;
   }
 
   function promoteFromOpenPreviews() {
@@ -382,10 +387,26 @@
         const row = document.querySelector(
           `tr.torrent-index__row[data-preview-card="${CSS.escape(hash)}"]`
         );
-        promotePrimaryIntoRow(row, btn);
-        downloadPromoteDone.add(hash);
-        downloadPromoteAttempted.add(hash);
+        if (promotePrimaryIntoRow(row, btn)) {
+          downloadPromoteDone.add(hash);
+          downloadPromoteTries.delete(hash);
+        }
       });
+  }
+
+  function downloadPromoteEligible(hash) {
+    const state = downloadPromoteTries.get(hash);
+    if (!state) return true;
+    return state.tries < DOWNLOAD_MAX_TRIES && Date.now() >= state.nextAt;
+  }
+
+  function noteDownloadPromoteFailure(hash) {
+    const state = downloadPromoteTries.get(hash) || { tries: 0, nextAt: 0 };
+    state.tries += 1;
+    state.nextAt = Date.now() + Math.min(state.tries * 8000, 30000);
+    downloadPromoteTries.set(hash, state);
+    // Retry later even if the page stays static (no mutations to retrigger clean()).
+    setTimeout(promoteDownloadButtons, state.nextAt - Date.now());
   }
 
   async function fetchAndPromoteDownload(hash, row) {
@@ -393,9 +414,9 @@
       !hash ||
       !row ||
       downloadPromoteDone.has(hash) ||
-      downloadPromoteAttempted.has(hash) ||
       downloadPromoteInFlight.has(hash) ||
-      row.dataset.p2pDownloadPromoted === "1"
+      row.dataset.p2pDownloadPromoted === "1" ||
+      !downloadPromoteEligible(hash)
     ) {
       return;
     }
@@ -406,20 +427,25 @@
         credentials: "same-origin",
         headers: {
           Accept: "application/json",
-          "X-Requested-With": "XMLHttpRequest",
         },
+        signal: AbortSignal.timeout(DOWNLOAD_FETCH_TIMEOUT_MS),
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        noteDownloadPromoteFailure(hash);
+        return;
+      }
       const data = await res.json();
       const primary = extractPrimaryAction(data?.content || "");
-      if (primary && row.isConnected) {
-        promotePrimaryIntoRow(row, primary);
+      if (primary && row.isConnected && promotePrimaryIntoRow(row, primary)) {
         downloadPromoteDone.add(hash);
+        downloadPromoteTries.delete(hash);
+      } else {
+        noteDownloadPromoteFailure(hash);
       }
     } catch {
       // Keep the original marketplace link on failure.
+      noteDownloadPromoteFailure(hash);
     } finally {
-      downloadPromoteAttempted.add(hash);
       downloadPromoteInFlight.delete(hash);
     }
   }
@@ -428,34 +454,56 @@
     return [...document.querySelectorAll("tr.torrent-index__row[data-preview-card]")].filter(
       (row) => {
         const hash = row.getAttribute("data-preview-card");
-        return hash && !downloadPromoteAttempted.has(hash);
+        return (
+          hash &&
+          !downloadPromoteDone.has(hash) &&
+          row.dataset.p2pDownloadPromoted !== "1" &&
+          (downloadPromoteInFlight.has(hash) || downloadPromoteEligible(hash))
+        );
       }
     );
   }
 
+  // Rows inside the viewport get their buttons first; the rest follow in
+  // DOM order so the swap the user is looking at isn't queued behind
+  // below-the-fold fetches.
+  function promotionPriority(row) {
+    const rect = row.getBoundingClientRect();
+    return rect.bottom < 0 || rect.top > window.innerHeight ? 1 : 0;
+  }
+
+  let downloadPromoteActive = false;
+
   function promoteDownloadButtons() {
     promoteFromOpenPreviews();
+    if (downloadPromoteActive) return;
+    downloadPromoteActive = true;
 
-    const pending = rowsPendingPromotion().filter(
-      (row) => !downloadPromoteInFlight.has(row.getAttribute("data-preview-card"))
-    );
-
-    if (!pending.length) {
-      schedulePosterPreload();
-      return;
-    }
-
-    downloadPromoteQueue = downloadPromoteQueue
-      .then(async () => {
-        for (let i = 0; i < pending.length; i += DOWNLOAD_FETCH_CONCURRENCY) {
-          const batch = pending.slice(i, i + DOWNLOAD_FETCH_CONCURRENCY);
-          await Promise.all(
-            batch.map((row) =>
-              fetchAndPromoteDownload(row.getAttribute("data-preview-card"), row)
+    const drain = async () => {
+      try {
+        for (;;) {
+          const pending = rowsPendingPromotion()
+            .filter(
+              (row) =>
+                !downloadPromoteInFlight.has(row.getAttribute("data-preview-card"))
             )
+            .sort((a, b) => promotionPriority(a) - promotionPriority(b));
+          if (!pending.length) break;
+          await Promise.all(
+            pending
+              .slice(0, DOWNLOAD_FETCH_CONCURRENCY)
+              .map((row) =>
+                fetchAndPromoteDownload(row.getAttribute("data-preview-card"), row)
+              )
           );
         }
-      })
+      } finally {
+        downloadPromoteActive = false;
+      }
+    };
+
+    downloadPromoteQueue = downloadPromoteQueue
+      .then(drain)
       .then(schedulePosterPreload, schedulePosterPreload);
   }
 
