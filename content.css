@@ -47,3 +47,13 @@ tr.torrent-index__row:has(a[href*="category=66&"], a[href$="category=66"]) {
   filter: none !important;
   transform: none !important;
 }
+
+/* Primary download button promoted from preview toolbar into the Свали column */
+td:nth-child(3) > a.p2pbg-cleanup-download.torrent-preview-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  max-width: 100%;
+  text-decoration: none;
+}

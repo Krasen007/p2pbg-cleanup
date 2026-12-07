@@ -3,6 +3,10 @@
   "name": "P2PBG Cleanup",
   "version": "1.0.0",
   "description": "Hides annoying blocks on p2pbg.com (recommended table, XXX 4K rows).",
+  "host_permissions": [
+    "*://www.p2pbg.com/*",
+    "*://p2pbg.com/*"
+  ],
   "content_scripts": [
     {
       "matches": [

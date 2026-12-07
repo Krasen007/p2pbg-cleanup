@@ -230,6 +230,24 @@
       });
   }
 
+  // Poster preloading is deferred until every download button has been
+  // promoted (or its fetch failed), so the button swap is what the user
+  // sees first and the poster fetches never compete with the API calls.
+  let posterPreloadScheduled = false;
+  function schedulePosterPreload() {
+    if (posterPreloadScheduled) return;
+    posterPreloadScheduled = true;
+    const run = () => {
+      posterPreloadScheduled = false;
+      preloadAllPosterImages();
+    };
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(run, { timeout: 3000 });
+    } else {
+      setTimeout(run, 300);
+    }
+  }
+
   function removeRecommendedBlocks() {
     for (const selector of RECOMMENDED_SELECTORS) {
       document.querySelectorAll(selector).forEach((el) => {
@@ -315,6 +333,116 @@
       });
   }
 
+  // Replace the marketplace "Свали" cell with the real primary download
+  // button from /api/torrent/preview/{hash} (same as the open submenu toolbar).
+  const downloadPromoteDone = new Set();
+  const downloadPromoteInFlight = new Set();
+  const DOWNLOAD_FETCH_CONCURRENCY = 4;
+  let downloadPromoteQueue = Promise.resolve();
+
+  function getDownloadCell(row) {
+    return row?.querySelector(":scope > td:nth-child(3)") || null;
+  }
+
+  function extractPrimaryAction(html) {
+    if (!html) return null;
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    return doc.querySelector(
+      "a.torrent-preview-action.torrent-preview-action--primary"
+    );
+  }
+
+  function promotePrimaryIntoRow(row, primaryEl) {
+    if (!row || !primaryEl || row.dataset.p2pDownloadPromoted === "1") return;
+    const cell = getDownloadCell(row);
+    if (!cell) return;
+
+    const clone = primaryEl.cloneNode(true);
+    clone.classList.add("p2pbg-cleanup-download");
+    cell.replaceChildren(clone);
+    row.dataset.p2pDownloadPromoted = "1";
+  }
+
+  function promoteFromOpenPreviews() {
+    document
+      .querySelectorAll(
+        "tr.torrent-index__preview-row a.torrent-preview-action.torrent-preview-action--primary"
+      )
+      .forEach((btn) => {
+        const previewRow = btn.closest("tr.torrent-index__preview-row");
+        const hash = previewRow?.id;
+        if (!hash) return;
+        const row = document.querySelector(
+          `tr.torrent-index__row[data-preview-card="${CSS.escape(hash)}"]`
+        );
+        promotePrimaryIntoRow(row, btn);
+        downloadPromoteDone.add(hash);
+      });
+  }
+
+  async function fetchAndPromoteDownload(hash, row) {
+    if (
+      !hash ||
+      !row ||
+      downloadPromoteDone.has(hash) ||
+      downloadPromoteInFlight.has(hash) ||
+      row.dataset.p2pDownloadPromoted === "1"
+    ) {
+      return;
+    }
+
+    downloadPromoteInFlight.add(hash);
+    try {
+      const res = await fetch(`/api/torrent/preview/${encodeURIComponent(hash)}`, {
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const primary = extractPrimaryAction(data?.content || "");
+      if (primary && row.isConnected) {
+        promotePrimaryIntoRow(row, primary);
+        downloadPromoteDone.add(hash);
+      }
+    } catch {
+      // Keep the original marketplace link on failure.
+    } finally {
+      downloadPromoteInFlight.delete(hash);
+    }
+  }
+
+  function promoteDownloadButtons() {
+    promoteFromOpenPreviews();
+
+    const pending = [
+      ...document.querySelectorAll("tr.torrent-index__row[data-preview-card]"),
+    ].filter((row) => {
+      const hash = row.getAttribute("data-preview-card");
+      return (
+        hash &&
+        row.dataset.p2pDownloadPromoted !== "1" &&
+        !downloadPromoteDone.has(hash) &&
+        !downloadPromoteInFlight.has(hash)
+      );
+    });
+
+    if (!pending.length) return;
+
+    downloadPromoteQueue = downloadPromoteQueue.then(async () => {
+      for (let i = 0; i < pending.length; i += DOWNLOAD_FETCH_CONCURRENCY) {
+        const batch = pending.slice(i, i + DOWNLOAD_FETCH_CONCURRENCY);
+        await Promise.all(
+          batch.map((row) =>
+            fetchAndPromoteDownload(row.getAttribute("data-preview-card"), row)
+          )
+        );
+      }
+    });
+  }
+
   function clean() {
     removeRecommendedBlocks();
     removeRowsByCategoryAlt();
@@ -322,6 +450,7 @@
     wirePreviewHover();
     wireCategoryAutoSubmit();
     preloadAllPosterImages();
+    promoteDownloadButtons();
   }
 
   clean();
