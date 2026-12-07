@@ -8,3 +8,32 @@ tr.torrent-index__row:has(img[alt="XXX"]),
 tr.torrent-index__row:has(img[alt="XXX 4K"]) {
   display: none !important;
 }
+
+#p2pbg-cleanup-preview {
+  position: fixed;
+  z-index: 2147483646;
+  display: none;
+  pointer-events: none;
+  padding: 6px;
+  border-radius: 8px;
+  background: rgba(10, 16, 24, 0.92);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+}
+
+#p2pbg-cleanup-preview.is-visible {
+  display: block;
+}
+
+#p2pbg-cleanup-preview img {
+  display: block;
+  width: 280px;
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+  /* Site blurs some posters in overlib; show the real image on hover */
+  filter: none !important;
+  transform: none !important;
+}
