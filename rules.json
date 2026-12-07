@@ -1,0 +1,11 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "regexFilter": "^https?://(www\\.)?p2pbg\\.com/.*/images/(sm)?[Cc]ategories/([Xx][Xx][Xx][^/?]*|[Xx][Xx][Hh][Dd][^/?]*|[Hh]entai[^/?]*|[^/?]*[Aa]mateur[^/?]*)\\.png",
+      "resourceTypes": ["image"]
+    }
+  }
+]

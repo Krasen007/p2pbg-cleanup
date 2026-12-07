@@ -7,6 +7,16 @@
     "*://www.p2pbg.com/*",
     "*://p2pbg.com/*"
   ],
+  "permissions": ["declarativeNetRequest"],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "block_hidden_category_images",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
   "content_scripts": [
     {
       "matches": [
