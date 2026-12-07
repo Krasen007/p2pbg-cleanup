@@ -239,6 +239,12 @@
     posterPreloadScheduled = true;
     const run = () => {
       posterPreloadScheduled = false;
+      // New rows may have arrived (scroll/pagination) with fetches still
+      // pending; hold the posters back until those buttons are in too.
+      if (rowsPendingPromotion().length) {
+        schedulePosterPreload();
+        return;
+      }
       preloadAllPosterImages();
     };
     if (typeof requestIdleCallback === "function") {
@@ -336,8 +342,9 @@
   // Replace the marketplace "Свали" cell with the real primary download
   // button from /api/torrent/preview/{hash} (same as the open submenu toolbar).
   const downloadPromoteDone = new Set();
+  const downloadPromoteAttempted = new Set();
   const downloadPromoteInFlight = new Set();
-  const DOWNLOAD_FETCH_CONCURRENCY = 4;
+  const DOWNLOAD_FETCH_CONCURRENCY = 6;
   let downloadPromoteQueue = Promise.resolve();
 
   function getDownloadCell(row) {
@@ -377,6 +384,7 @@
         );
         promotePrimaryIntoRow(row, btn);
         downloadPromoteDone.add(hash);
+        downloadPromoteAttempted.add(hash);
       });
   }
 
@@ -385,6 +393,7 @@
       !hash ||
       !row ||
       downloadPromoteDone.has(hash) ||
+      downloadPromoteAttempted.has(hash) ||
       downloadPromoteInFlight.has(hash) ||
       row.dataset.p2pDownloadPromoted === "1"
     ) {
@@ -410,37 +419,44 @@
     } catch {
       // Keep the original marketplace link on failure.
     } finally {
+      downloadPromoteAttempted.add(hash);
       downloadPromoteInFlight.delete(hash);
     }
+  }
+
+  function rowsPendingPromotion() {
+    return [...document.querySelectorAll("tr.torrent-index__row[data-preview-card]")].filter(
+      (row) => {
+        const hash = row.getAttribute("data-preview-card");
+        return hash && !downloadPromoteAttempted.has(hash);
+      }
+    );
   }
 
   function promoteDownloadButtons() {
     promoteFromOpenPreviews();
 
-    const pending = [
-      ...document.querySelectorAll("tr.torrent-index__row[data-preview-card]"),
-    ].filter((row) => {
-      const hash = row.getAttribute("data-preview-card");
-      return (
-        hash &&
-        row.dataset.p2pDownloadPromoted !== "1" &&
-        !downloadPromoteDone.has(hash) &&
-        !downloadPromoteInFlight.has(hash)
-      );
-    });
+    const pending = rowsPendingPromotion().filter(
+      (row) => !downloadPromoteInFlight.has(row.getAttribute("data-preview-card"))
+    );
 
-    if (!pending.length) return;
+    if (!pending.length) {
+      schedulePosterPreload();
+      return;
+    }
 
-    downloadPromoteQueue = downloadPromoteQueue.then(async () => {
-      for (let i = 0; i < pending.length; i += DOWNLOAD_FETCH_CONCURRENCY) {
-        const batch = pending.slice(i, i + DOWNLOAD_FETCH_CONCURRENCY);
-        await Promise.all(
-          batch.map((row) =>
-            fetchAndPromoteDownload(row.getAttribute("data-preview-card"), row)
-          )
-        );
-      }
-    });
+    downloadPromoteQueue = downloadPromoteQueue
+      .then(async () => {
+        for (let i = 0; i < pending.length; i += DOWNLOAD_FETCH_CONCURRENCY) {
+          const batch = pending.slice(i, i + DOWNLOAD_FETCH_CONCURRENCY);
+          await Promise.all(
+            batch.map((row) =>
+              fetchAndPromoteDownload(row.getAttribute("data-preview-card"), row)
+            )
+          );
+        }
+      })
+      .then(schedulePosterPreload, schedulePosterPreload);
   }
 
   function clean() {
@@ -449,7 +465,6 @@
     removeRowsByCategoryLink();
     wirePreviewHover();
     wireCategoryAutoSubmit();
-    preloadAllPosterImages();
     promoteDownloadButtons();
   }
 
