@@ -45,6 +45,7 @@ tr.torrent-index__row:has(a[href*="category=66&"], a[href$="category=66"]) {
      its 16px edge margin) so tall posters still fit; the ratio is kept. */
   max-height: calc(100vh - 32px);
   height: auto;
+  object-fit: contain;
   border-radius: 4px;
   /* Site blurs some posters in overlib; show the real image on hover */
   filter: none !important;

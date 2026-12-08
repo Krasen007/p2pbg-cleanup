@@ -101,7 +101,19 @@
 
   function findPosterSrc(fromEl) {
     const row = fromEl.closest("tr.torrent-index__row") || fromEl.closest("tr");
-    if (row?.dataset.p2pPosterSrc) return row.dataset.p2pPosterSrc;
+    // Rows can be re-used for a different torrent — only trust the cached
+    // poster when it was stored for the row's current preview hash.
+    const rowHash = row?.getAttribute("data-preview-card") || "";
+    if (
+      row?.dataset.p2pPosterSrc &&
+      (row.dataset.p2pPosterHash || "") === rowHash
+    ) {
+      return row.dataset.p2pPosterSrc;
+    }
+    if (row?.dataset.p2pPosterSrc) {
+      delete row.dataset.p2pPosterSrc;
+      delete row.dataset.p2pPosterHash;
+    }
 
     const scope =
       row?.querySelector(".torrent-index__name") ||
@@ -120,7 +132,10 @@
       );
 
     const src = overlibSrcFor(posterLink) || overlibSrcFor(overlibLink);
-    if (src && row) row.dataset.p2pPosterSrc = src;
+    if (src && row) {
+      row.dataset.p2pPosterSrc = src;
+      row.dataset.p2pPosterHash = rowHash;
+    }
     return src;
   }
 
@@ -244,13 +259,15 @@
       .then((blob) => {
         const objectUrl = URL.createObjectURL(blob);
         posterObjectUrls.set(src, objectUrl);
-        // Bound memory: evict oldest entries, but never the one the
-        // tooltip is currently showing.
+        // Bound memory: evict oldest entries, skipping the one the
+        // tooltip is currently showing so its object URL stays valid.
+        const displayedUrl = tipImg?.getAttribute("src");
         while (posterObjectUrls.size > POSTER_CACHE_MAX) {
-          const oldestKey = posterObjectUrls.keys().next().value;
-          const oldestUrl = posterObjectUrls.get(oldestKey);
-          if (tipImg && tipImg.getAttribute("src") === oldestUrl) break;
-          URL.revokeObjectURL(oldestUrl);
+          const oldestKey = [...posterObjectUrls.keys()].find(
+            (key) => posterObjectUrls.get(key) !== displayedUrl
+          );
+          if (oldestKey === undefined) break;
+          URL.revokeObjectURL(posterObjectUrls.get(oldestKey));
           posterObjectUrls.delete(oldestKey);
         }
         // A tooltip already showing this poster's remote URL can switch
@@ -286,11 +303,10 @@
       posterPreloadScheduled = false;
       // New rows may have arrived (scroll/pagination) with fetches still
       // pending or waiting out a retry backoff; hold the posters back
-      // until those buttons are in too (or their retries run out).
-      if (rowsPendingPromotion(true).length) {
-        schedulePosterPreload();
-        return;
-      }
+      // until those buttons are in too (or their retries run out). Don't
+      // poll here — promotion completion or the retry timer re-schedules
+      // this check via promoteDownloadButtons().
+      if (rowsPendingPromotion(true).length) return;
       preloadAllPosterImages();
     };
     if (typeof requestIdleCallback === "function") {
