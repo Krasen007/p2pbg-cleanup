@@ -33,6 +33,12 @@
   let pointerX = 0;
   let pointerY = 0;
   const preloadedSrcs = new Set();
+  // src -> object URL for posters already downloaded. Keeping the bytes
+  // (not just warming the HTTP cache) means re-hovering never refetches,
+  // even if the host sends no-store headers.
+  const posterObjectUrls = new Map();
+  const posterFetchInFlight = new Set();
+  const POSTER_CACHE_MAX = 80;
 
   function ensureTip() {
     if (tip) return tip;
@@ -55,7 +61,8 @@
     const el = tip || document.getElementById("p2pbg-cleanup-preview");
     if (!el) return;
     el.classList.remove("is-visible");
-    if (tipImg) tipImg.removeAttribute("src");
+    // Keep tipImg.src: dropping it forces a reload the next time the same
+    // poster is hovered, and some poster hosts send no-store headers.
   }
 
   function decodeEntities(value) {
@@ -148,7 +155,8 @@
     }
 
     const tipEl = ensureTip();
-    if (tipImg.getAttribute("src") !== src) tipImg.src = src;
+    const displaySrc = posterObjectUrls.get(src) || src;
+    if (tipImg.getAttribute("src") !== displaySrc) tipImg.src = displaySrc;
     tipEl.classList.add("is-visible");
     positionTipAtPointer();
 
@@ -214,13 +222,39 @@
   }
 
   function preloadSrc(src) {
-    if (!src || preloadedSrcs.has(src)) return;
+    if (!src || preloadedSrcs.has(src) || posterObjectUrls.has(src)) return;
+    if (posterFetchInFlight.has(src)) return;
     preloadedSrcs.add(src);
+    posterFetchInFlight.add(src);
 
-    const img = new Image();
-    img.decoding = "async";
-    img.loading = "eager";
-    img.src = src;
+    fetch(src, { credentials: "same-origin" })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.blob();
+      })
+      .then((blob) => {
+        const objectUrl = URL.createObjectURL(blob);
+        posterObjectUrls.set(src, objectUrl);
+        // Bound memory: evict oldest entries, but never the one the
+        // tooltip is currently showing.
+        while (posterObjectUrls.size > POSTER_CACHE_MAX) {
+          const oldestKey = posterObjectUrls.keys().next().value;
+          const oldestUrl = posterObjectUrls.get(oldestKey);
+          if (tipImg && tipImg.getAttribute("src") === oldestUrl) break;
+          URL.revokeObjectURL(oldestUrl);
+          posterObjectUrls.delete(oldestKey);
+        }
+        // A tooltip already showing this poster's remote URL can switch
+        // to the local blob immediately.
+        if (tipImg && tipImg.getAttribute("src") === src) {
+          tipImg.src = objectUrl;
+        }
+      })
+      .catch(() => {
+        // Allow a later schedule to retry failed downloads.
+        preloadedSrcs.delete(src);
+      })
+      .finally(() => posterFetchInFlight.delete(src));
   }
 
   function preloadAllPosterImages() {
@@ -687,6 +721,17 @@
   }
 
   clean();
+
+  // Start downloading posters on page load; schedulePosterPreload() runs
+  // again after button promotion for rows that arrive later (preloadedSrcs
+  // dedupes the overlap).
+  if (IS_P2PBG) {
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(preloadAllPosterImages, { timeout: 3000 });
+    } else {
+      setTimeout(preloadAllPosterImages, 300);
+    }
+  }
 
   // Throttle clean() so bursts of DOM mutations (infinite scroll, live
   // updates) don't trigger a full document scan on every animation frame.
