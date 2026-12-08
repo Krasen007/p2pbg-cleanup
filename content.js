@@ -641,6 +641,7 @@
   // the opener) forbids scripts, so interactivity is wired from here —
   // about:blank is same-origin and fully reachable via win.document.
   const previewTabCache = new Map();
+  const PREVIEW_TAB_CACHE_MAX = 20;
 
   function escapeHtmlText(value) {
     return String(value)
@@ -768,8 +769,7 @@
       pendingUrl = "";
     }
     confirmYes?.addEventListener("click", () => {
-      if (pendingUrl && pendingUrl.submit) pendingUrl.submit();
-      else if (pendingUrl) win.location.href = pendingUrl;
+      if (pendingUrl) win.location.href = pendingUrl;
       closeConfirm();
     });
     confirmNo?.addEventListener("click", closeConfirm);
@@ -1216,6 +1216,10 @@
         const data = await res.json();
         content = data?.content || "";
         previewTabCache.set(hash, content);
+        // Bound memory: evict the oldest entry (Map iterates in insertion order).
+        if (previewTabCache.size > PREVIEW_TAB_CACHE_MAX) {
+          previewTabCache.delete(previewTabCache.keys().next().value);
+        }
       }
       html = buildPreviewTabHtml(content, title);
     } catch {
@@ -1246,6 +1250,9 @@
 
   function handlePreviewLinkClick(event) {
     if (event.type === "auxclick" && event.button !== 1) return;
+    // Let modified clicks (Ctrl/Cmd/Shift/Alt) keep their native
+    // "open in new tab/window" behaviour instead of opening a preview tab.
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const target = event.target;
     const link =
       target instanceof Element ? target.closest("a[href]") : null;
@@ -1284,7 +1291,13 @@
 
   clean();
 
-  let cleanScheduled = false;
+  // Throttle clean() so bursts of DOM mutations (infinite scroll, live
+  // updates) don't trigger a full document scan on every animation frame.
+  // clean() scans the whole document anyway, so coalescing mutations into
+  // one pass loses nothing.
+  let cleanTimer = null;
+  let lastCleanAt = 0;
+  const CLEAN_MIN_INTERVAL_MS = 100;
   const observer = new MutationObserver((mutations) => {
     const relevant = mutations.some((m) => {
       const t = m.target;
@@ -1296,12 +1309,16 @@
       }
       return true;
     });
-    if (!relevant || cleanScheduled) return;
-    cleanScheduled = true;
-    requestAnimationFrame(() => {
-      cleanScheduled = false;
+    if (!relevant || cleanTimer !== null) return;
+    const wait = Math.max(
+      0,
+      CLEAN_MIN_INTERVAL_MS - (performance.now() - lastCleanAt)
+    );
+    cleanTimer = setTimeout(() => {
+      cleanTimer = null;
+      lastCleanAt = performance.now();
       clean();
-    });
+    }, wait);
   });
   observer.observe(document.documentElement, {
     childList: true,

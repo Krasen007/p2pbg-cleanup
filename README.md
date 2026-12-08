@@ -75,7 +75,6 @@ Compress-Archive -Path .\manifest.json,.\content.js,.\content.css,.\rules.json,.
 | `content.css`   | Instant-hide CSS, tooltip styles, pink alarm                   |
 | `rules.json`    | DNR block rules for hidden category images                      |
 | `icon.png`      | Extension icon (128x128)                                        |
-| `icon.jpg`      | Source icon image                                               |
 
 ## Notes
 
