@@ -1,0 +1,7 @@
+/* Visual alarm: the site markup/API drifted from what the extension
+   expects — paint the page pink so the breakage is obvious. */
+.p2pbg-site-changed,
+.p2pbg-site-changed body,
+.p2pbg-site-changed #bodyarea {
+  background: pink !important;
+}

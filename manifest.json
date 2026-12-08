@@ -29,15 +29,16 @@
   },
   "content_scripts": [
     {
-      "matches": [
-        "*://www.p2pbg.com/*",
-        "*://p2pbg.com/*",
-        "*://zona51.to/*",
-        "*://www.zona51.to/*"
-      ],
-      "js": ["content.js"],
+      "matches": ["*://www.p2pbg.com/*", "*://p2pbg.com/*"],
+      "js": ["p2pbg.js"],
       "run_at": "document_idle",
-      "css": ["content.css"]
+      "css": ["p2pbg.css"]
+    },
+    {
+      "matches": ["*://zona51.to/*", "*://www.zona51.to/*"],
+      "js": ["zona51.js"],
+      "run_at": "document_idle",
+      "css": ["zona51.css"]
     }
   ],
   "minimum_chrome_version": "105"

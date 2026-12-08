@@ -47,7 +47,6 @@ tr.torrent-index__row:has(a[href*="category=66&"], a[href$="category=66"]) {
   filter: none !important;
   transform: none !important;
 }
-
 /* Visual alarm: the site markup/API drifted from what the extension
    expects — paint the page pink so the breakage is obvious. */
 .p2pbg-site-changed,

@@ -39,7 +39,7 @@ Permissions:
 
 Privacy:
 - No analytics, no ads, no external servers.
-- The extension only runs on p2pbg.com pages and uses the site's own preview endpoint to resolve download buttons.
+- The extension only runs on `*.p2pbg.com` and `*.zona51.to` pages and uses the site's own preview endpoint to resolve download buttons.
 
 **Category:** Productivity
 
@@ -63,21 +63,23 @@ p2pbg, torrent, cleanup, content filter, category filter, download button, poste
 
 ```powershell
 Remove-Item .\p2pbg-cleanup.zip -ErrorAction SilentlyContinue
-Compress-Archive -Path .\manifest.json,.\content.js,.\content.css,.\rules.json,.\icon.png -DestinationPath .\p2pbg-cleanup.zip
+Compress-Archive -Path .\manifest.json,.\p2pbg.js,.\p2pbg.css,.\zona51.js,.\zona51.css,.\rules.json,.\icon.png -DestinationPath .\p2pbg-cleanup.zip
 ```
 
 ## Files
 
 | File            | Purpose                                                         |
 | --------------- | --------------------------------------------------------------- |
-| `manifest.json` | MV3 manifest, icons, content script + DNR rule registration    |
-| `content.js`    | Page logic (hiding, hover preview, button promotion, alarm)     |
-| `content.css`   | Instant-hide CSS, tooltip styles, pink alarm                   |
-| `rules.json`    | DNR block rules for hidden category images                      |
-| `icon.png`      | Extension icon (128x128)                                        |
+| `manifest.json` | MV3 manifest, icons, per-site content scripts + DNR rule registration |
+| `p2pbg.js`      | p2pbg.com page logic (hiding, hover preview, button promotion, preview tab, alarm) |
+| `p2pbg.css`     | p2pbg.com instant-hide CSS, tooltip styles, pink alarm, download button |
+| `zona51.js`     | zona51.to page logic (XXX card removal, alarm)                          |
+| `zona51.css`    | zona51.to pink alarm                                                   |
+| `rules.json`    | DNR block rules for hidden category images                              |
+| `icon.png`      | Extension icon (128x128)                                                |
 
 ## Notes
 
 - The extension only runs on `*.p2pbg.com` and `*.zona51.to` pages.
 - `declarativeNetRequest` is used only for static block rules shipped with the extension; no `webRequest` permission is needed.
-- If a site changes its markup, expect the pink background on p2pbg.com - update selectors in `content.js` / `HIDE_CATEGORY_IDS` / `HIDE_ALT_TEXTS`, the `regexFilter` in `rules.json`, or the zona51.to card/category logic.
+- If a site changes its markup, expect the pink background - update selectors in `p2pbg.js` / `HIDE_CATEGORY_IDS` / `HIDE_ALT_TEXTS`, the `regexFilter` in `rules.json`, or the zona51.to card/category logic in `zona51.js`.
