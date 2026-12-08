@@ -416,8 +416,37 @@
     state.tries += 1;
     state.nextAt = Date.now() + Math.min(state.tries * 8000, 30000);
     downloadPromoteTries.set(hash, state);
-    // Retry later even if the page stays static (no mutations to retrigger clean()).
-    setTimeout(promoteDownloadButtons, state.nextAt - Date.now());
+    // Retry later even if the page stays static (no mutations to retrigger
+    // clean()). Once tries are exhausted the hash is permanently ineligible,
+    // so don't bother scheduling a scan for it.
+    if (state.tries < DOWNLOAD_MAX_TRIES) {
+      setTimeout(promoteDownloadButtons, state.nextAt - Date.now());
+    }
+  }
+
+  // Shared fetch for /api/torrent/preview/{hash}: used both to promote the
+  // download button and to fill the standalone preview tab, so a click on an
+  // already-promoted row doesn't repeat the same request.
+  async function fetchPreviewContent(hash) {
+    const res = await fetch(`/api/torrent/preview/${encodeURIComponent(hash)}`, {
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+      },
+      signal: AbortSignal.timeout(DOWNLOAD_FETCH_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    return data?.content || "";
+  }
+
+  function cachePreviewTabContent(hash, content) {
+    if (!content) return;
+    previewTabCache.set(hash, content);
+    // Bound memory: evict the oldest entry (Map iterates in insertion order).
+    if (previewTabCache.size > PREVIEW_TAB_CACHE_MAX) {
+      previewTabCache.delete(previewTabCache.keys().next().value);
+    }
   }
 
   async function fetchAndPromoteDownload(hash, row) {
@@ -434,19 +463,9 @@
 
     downloadPromoteInFlight.add(hash);
     try {
-      const res = await fetch(`/api/torrent/preview/${encodeURIComponent(hash)}`, {
-        credentials: "same-origin",
-        headers: {
-          Accept: "application/json",
-        },
-        signal: AbortSignal.timeout(DOWNLOAD_FETCH_TIMEOUT_MS),
-      });
-      if (!res.ok) {
-        noteDownloadPromoteFailure(hash);
-        return;
-      }
-      const data = await res.json();
-      const primary = extractPrimaryAction(data?.content || "");
+      const content = await fetchPreviewContent(hash);
+      cachePreviewTabContent(hash, content);
+      const primary = extractPrimaryAction(content);
       if (primary) {
         previewApiMissingPrimary = 0;
         if (row.isConnected && promotePrimaryIntoRow(row, primary)) {
@@ -769,7 +788,14 @@
       pendingUrl = "";
     }
     confirmYes?.addEventListener("click", () => {
-      if (pendingUrl) win.location.href = pendingUrl;
+      // pendingUrl comes from the site's inline p2pConfirm(url, text)
+      // handlers — normally a URL string, but submit-capable objects
+      // (e.g. a form) are handled too just in case.
+      if (pendingUrl && typeof pendingUrl.submit === "function") {
+        pendingUrl.submit();
+      } else if (pendingUrl) {
+        win.location.href = pendingUrl;
+      }
       closeConfirm();
     });
     confirmNo?.addEventListener("click", closeConfirm);
@@ -1204,22 +1230,8 @@
     try {
       content = previewTabCache.get(hash);
       if (content == null) {
-        const res = await fetch(
-          `/api/torrent/preview/${encodeURIComponent(hash)}`,
-          {
-            credentials: "same-origin",
-            headers: { Accept: "application/json" },
-            signal: AbortSignal.timeout(15000),
-          }
-        );
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        content = data?.content || "";
-        previewTabCache.set(hash, content);
-        // Bound memory: evict the oldest entry (Map iterates in insertion order).
-        if (previewTabCache.size > PREVIEW_TAB_CACHE_MAX) {
-          previewTabCache.delete(previewTabCache.keys().next().value);
-        }
+        content = await fetchPreviewContent(hash);
+        cachePreviewTabContent(hash, content);
       }
       html = buildPreviewTabHtml(content, title);
     } catch {
@@ -1245,6 +1257,8 @@
         new Blob([html], { type: "text/html" })
       );
       window.open(blobUrl, "_blank");
+      // Release the blob once the new tab has had time to load it.
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
     }
   }
 
