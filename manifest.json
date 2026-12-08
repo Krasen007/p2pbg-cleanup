@@ -35,11 +35,17 @@
       "css": ["p2pbg.css"]
     },
     {
+      "matches": ["*://www.p2pbg.com/*", "*://p2pbg.com/*"],
+      "js": ["p2pbg-bridge.js"],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    },
+    {
       "matches": ["*://zona51.to/*", "*://www.zona51.to/*"],
       "js": ["zona51.js"],
       "run_at": "document_idle",
       "css": ["zona51.css"]
     }
   ],
-  "minimum_chrome_version": "105"
+  "minimum_chrome_version": "111"
 }

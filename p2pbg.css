@@ -41,6 +41,9 @@ tr.torrent-index__row:has(a[href*="category=66&"], a[href$="category=66"]) {
   display: block;
   width: 280px;
   max-width: 100%;
+  /* Cap the height too (viewport minus the tooltip's padding/borders and
+     its 16px edge margin) so tall posters still fit; the ratio is kept. */
+  max-height: calc(100vh - 32px);
   height: auto;
   border-radius: 4px;
   /* Site blurs some posters in overlib; show the real image on hover */

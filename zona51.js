@@ -10,17 +10,25 @@
 
   function zonaLinkIsHidden(href) {
     try {
-      const url = new URL(href, location.origin);
+      const url = new URL(href, document.baseURI);
+      // Only links that actually target the browse page carry category
+      // filters — ?sc=34 resolving on any other path is unrelated.
+      if (!/^\/browse\/?$/.test(url.pathname)) return false;
       if (url.searchParams.get("c") === ZONA_HIDDEN_CATEGORY_ID) return true;
       const sc = url.searchParams.get("sc");
       return sc != null && ZONA_HIDDEN_SUBCATEGORY_IDS.has(sc);
     } catch {
-      return /[?&]c=10(&|$)/.test(href) || /[?&]sc=(34|35|36|37|38)(&|$)/.test(href);
+      return (
+        /(^|\/)browse\/?/.test(href) &&
+        (/[?&]c=10(&|$)/.test(href) || /[?&]sc=(34|35|36|37|38)(&|$)/.test(href))
+      );
     }
   }
 
   function zonaCardIsHidden(card) {
-    for (const a of card.querySelectorAll('a[href*="/browse/"]')) {
+    // Check every link: category params only count on browse paths, which
+    // the resolver in zonaLinkIsHidden verifies.
+    for (const a of card.querySelectorAll("a[href]")) {
       if (zonaLinkIsHidden(a.getAttribute("href"))) return true;
     }
     return !!card.querySelector('img[src*="nsfw.png"], [style*="nsfw.png"]');
@@ -33,8 +41,15 @@
       // categories panel) — only leaf cards are torrent/category entries.
       if (card.querySelector(".card")) return;
       if (!zonaCardIsHidden(card)) return;
+      // Drop the whole grid column only when it is dedicated to this
+      // card; a col-* parent can also hold sibling cards, which must stay.
       const column = card.parentElement;
-      if (column && typeof column.className === "string" && column.className.includes("col-")) {
+      if (
+        column &&
+        typeof column.className === "string" &&
+        column.className.includes("col-") &&
+        column.children.length === 1
+      ) {
         column.remove();
       } else {
         card.remove();
@@ -59,10 +74,22 @@
     const torrentLinks = document.querySelectorAll('a[href*="/details/"]').length;
     if (!torrentLinks) return;
 
+    // Torrent entries are leaf .card elements that link to /details/ —
+    // generic .card wrappers (e.g. the categories panel) and /browse/
+    // navigation links elsewhere on the page don't count as hooks.
+    const entryCards = [...document.querySelectorAll(".card")].filter(
+      (card) =>
+        !card.querySelector(".card") &&
+        card.querySelector('a[href*="/details/"]')
+    );
+
     const hooksAlive =
-      document.querySelectorAll(".card").length > 0 &&
-      (document.querySelectorAll('a[href*="/browse/"]').length > 0 ||
-        !!document.querySelector("img.tcard-cover, .card-title-link"));
+      entryCards.length > 0 &&
+      entryCards.some((card) =>
+        card.querySelector(
+          'a[href*="/browse/"], img.tcard-cover, .card-title-link'
+        )
+      );
 
     if (!hooksAlive) {
       flagSiteChange();

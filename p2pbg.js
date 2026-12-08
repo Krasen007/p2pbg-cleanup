@@ -246,8 +246,9 @@
     const run = () => {
       posterPreloadScheduled = false;
       // New rows may have arrived (scroll/pagination) with fetches still
-      // pending; hold the posters back until those buttons are in too.
-      if (rowsPendingPromotion().length) {
+      // pending or waiting out a retry backoff; hold the posters back
+      // until those buttons are in too (or their retries run out).
+      if (rowsPendingPromotion(true).length) {
         schedulePosterPreload();
         return;
       }
@@ -347,7 +348,6 @@
 
   // Replace the marketplace "Свали" cell with the real primary download
   // button from /api/torrent/preview/{hash} (same as the open submenu toolbar).
-  const downloadPromoteDone = new Set();
   const downloadPromoteInFlight = new Set();
   // hash -> { tries, nextAt }: failed fetches retry with backoff instead of
   // being permanently abandoned (e.g. a transient 429/500).
@@ -355,6 +355,7 @@
   const DOWNLOAD_FETCH_CONCURRENCY = 6;
   const DOWNLOAD_FETCH_TIMEOUT_MS = 15000;
   const DOWNLOAD_MAX_TRIES = 3;
+  const THANKS_FETCH_TIMEOUT_MS = 15000;
   // Consecutive OK preview responses without a primary action button —
   // a high count means the preview API markup changed site-wide.
   const PREVIEW_API_MISSING_PRIMARY_LIMIT = 8;
@@ -373,15 +374,21 @@
     );
   }
 
+  // The promoted action is our marker: the listing renderer may replace
+  // row contents while a fetch is pending, so check the cell's DOM rather
+  // than trusting a hash-level "done" flag.
+  function rowHasDownloadAction(row) {
+    return !!getDownloadCell(row)?.querySelector("a.p2pbg-cleanup-download");
+  }
+
   function promotePrimaryIntoRow(row, primaryEl) {
-    if (!row || !primaryEl || row.dataset.p2pDownloadPromoted === "1") return false;
+    if (!row || !primaryEl) return false;
     const cell = getDownloadCell(row);
-    if (!cell) return false;
+    if (!cell || cell.querySelector("a.p2pbg-cleanup-download")) return false;
 
     const clone = primaryEl.cloneNode(true);
     clone.classList.add("p2pbg-cleanup-download");
     cell.replaceChildren(clone);
-    row.dataset.p2pDownloadPromoted = "1";
     return true;
   }
 
@@ -398,7 +405,6 @@
           `tr.torrent-index__row[data-preview-card="${CSS.escape(hash)}"]`
         );
         if (promotePrimaryIntoRow(row, btn)) {
-          downloadPromoteDone.add(hash);
           downloadPromoteTries.delete(hash);
         }
       });
@@ -452,23 +458,34 @@
     if (
       !hash ||
       !row ||
-      downloadPromoteDone.has(hash) ||
       downloadPromoteInFlight.has(hash) ||
-      row.dataset.p2pDownloadPromoted === "1" ||
-      !downloadPromoteEligible(hash)
+      !downloadPromoteEligible(hash) ||
+      rowHasDownloadAction(row)
     ) {
       return;
     }
 
     downloadPromoteInFlight.add(hash);
     try {
-      const content = await fetchPreviewContent(hash);
-      cachePreviewTabContent(hash, content);
+      // This row may still lack the action even though the hash's preview
+      // content was already fetched (e.g. a re-rendered row for the same
+      // torrent), so serve it from the preview cache instead of skipping
+      // it or refetching.
+      let content = previewTabCache.get(hash);
+      if (content == null) {
+        content = await fetchPreviewContent(hash);
+        cachePreviewTabContent(hash, content);
+      }
       const primary = extractPrimaryAction(content);
       if (primary) {
         previewApiMissingPrimary = 0;
-        if (row.isConnected && promotePrimaryIntoRow(row, primary)) {
-          downloadPromoteDone.add(hash);
+        // The row may have been re-used for a different torrent while the
+        // fetch was in flight — only promote if it still shows this hash.
+        if (
+          row.isConnected &&
+          row.getAttribute("data-preview-card") === hash &&
+          promotePrimaryIntoRow(row, primary)
+        ) {
           downloadPromoteTries.delete(hash);
           return;
         }
@@ -487,16 +504,20 @@
     }
   }
 
-  function rowsPendingPromotion() {
+  // includeBackoff also counts rows waiting out a retry delay — they are
+  // not fetchable yet but still expect a button, so poster preloading
+  // must keep waiting for them (unlike rows whose tries are exhausted).
+  function rowsPendingPromotion(includeBackoff = false) {
     return [...document.querySelectorAll("tr.torrent-index__row[data-preview-card]")].filter(
       (row) => {
         const hash = row.getAttribute("data-preview-card");
-        return (
-          hash &&
-          !downloadPromoteDone.has(hash) &&
-          row.dataset.p2pDownloadPromoted !== "1" &&
-          (downloadPromoteInFlight.has(hash) || downloadPromoteEligible(hash))
-        );
+        if (!hash || rowHasDownloadAction(row)) return false;
+        if (downloadPromoteInFlight.has(hash) || downloadPromoteEligible(hash)) {
+          return true;
+        }
+        if (!includeBackoff) return false;
+        const state = downloadPromoteTries.get(hash);
+        return !!state && state.tries < DOWNLOAD_MAX_TRIES;
       }
     );
   }
@@ -550,6 +571,7 @@
   function flagSiteChange(reason) {
     if (siteChangeFlagged) return;
     siteChangeFlagged = true;
+    console.warn("[P2PBG Cleanup] Site may have changed:", reason);
     document.documentElement.classList.add("p2pbg-site-changed");
   }
 
@@ -600,6 +622,27 @@
   // about:blank is same-origin and fully reachable via win.document.
   const previewTabCache = new Map();
   const PREVIEW_TAB_CACHE_MAX = 20;
+
+  // Latest thanks balance reported by a successful POST. The balance is
+  // account-wide, so it is applied to every thank button — including
+  // preview tabs whose cached HTML still carries the pre-payment value.
+  let accountThanksBalance = null;
+  let accountThanksBalanceDisplay = "";
+
+  // window.torrentIndexConfig lives in the page's MAIN world, which
+  // isolated content scripts cannot see. p2pbg-bridge.js (MAIN world)
+  // publishes the fields we need as JSON on <html
+  // data-p2p-torrent-index-config>; fall back to the page global in case
+  // this script ever runs in the MAIN world itself.
+  function readTorrentIndexConfig() {
+    try {
+      const raw = document.documentElement?.dataset.p2pTorrentIndexConfig;
+      if (raw) return JSON.parse(raw);
+    } catch {
+      // Malformed JSON — fall through to the page global.
+    }
+    return window.torrentIndexConfig || {};
+  }
 
   function escapeHtmlText(value) {
     return String(value)
@@ -688,9 +731,9 @@
   // Ports of the behaviours the site's torrent-index.js / rating.js provide,
   // re-targeted at the preview tab's document. Everything runs in this
   // (opener) realm, so fetches carry the session cookies and CSRF token.
-  function wirePreviewTab(win) {
+  function wirePreviewTab(win, torrentHash) {
     const doc = win.document;
-    const config = window.torrentIndexConfig || {};
+    const config = readTorrentIndexConfig();
     const thanksMessages = config.thanksMessages || {};
     const favoriteMessages = config.favoriteMessages || {};
     const favoriteRoutes = config.favoriteRoutes || {};
@@ -714,7 +757,27 @@
     const confirmYes = byId("p2p-confirm-yes");
     const confirmNo = byId("p2p-confirm-no");
 
+    // Tabs written before a successful thanks POST still carry the old
+    // balance in their markup; apply the latest account balance.
+    if (accountThanksBalance != null) {
+      syncThanksButtons(accountThanksBalance, accountThanksBalanceDisplay);
+    }
+
     // Inline onclick handlers in the preview markup call window.p2pConfirm.
+    // The tab's CSP blocks inline handlers, so onclick="p2pConfirm(...)"
+    // calls are routed through the delegated click handler below instead.
+    function confirmArgsFromOnclick(onclick) {
+      const call = /p2pConfirm\s*\(([^)]*)\)/.exec(onclick);
+      if (!call) return null;
+      const args = [];
+      const re = /"([^"]*)"|'([^']*)'|([^,\s]+)/g;
+      let m;
+      while ((m = re.exec(call[1])) !== null && args.length < 2) {
+        args.push(m[1] ?? m[2] ?? m[3] ?? "");
+      }
+      return args.length ? { url: args[0], text: args[1] || "" } : null;
+    }
+
     let pendingUrl = "";
     win.p2pConfirm = function (url, text) {
       pendingUrl = url || "";
@@ -781,9 +844,10 @@
       thanksNoticeNode.hidden = !message;
       thanksNoticeNode.setAttribute("data-tone", tone || "");
     }
-    function syncThanksButtons(url, balance, balanceDisplay) {
+    // The balance is account-wide: update every thank button in the tab,
+    // not just the ones sharing this POST url.
+    function syncThanksButtons(balance, balanceDisplay) {
       doc.querySelectorAll("[data-thank-url]").forEach((node) => {
-        if ((node.getAttribute("data-thank-url") || "") !== url) return;
         node.setAttribute("data-thank-balance", String(balance));
         node.setAttribute("data-thank-balance-display", balanceDisplay);
       });
@@ -838,9 +902,13 @@
           button.getAttribute("data-thank-title") ||
           thanksMessages.title ||
           "",
-        balance: Number(button.getAttribute("data-thank-balance") || "0"),
+        balance:
+          accountThanksBalance ??
+          Number(button.getAttribute("data-thank-balance") || "0"),
         balanceDisplay:
-          button.getAttribute("data-thank-balance-display") || "0",
+          accountThanksBalanceDisplay ||
+          button.getAttribute("data-thank-balance-display") ||
+          "0",
         presets: (button.getAttribute("data-thank-presets") || "")
           .split(",")
           .map((v) => Number(v))
@@ -858,6 +926,35 @@
       thanksModal.classList.add("is-visible");
       doc.body.style.overflow = "hidden";
     }
+    // Best-effort balance refresh after a timed-out thanks POST: refetch
+    // this torrent's preview and read the balance the site now reports
+    // for the same thank endpoint.
+    async function refreshThanksBalance() {
+      if (!torrentHash || !thanksState) return;
+      try {
+        const content = await fetchPreviewContent(torrentHash);
+        const parsed = new DOMParser().parseFromString(
+          content,
+          "text/html"
+        );
+        const node = [...parsed.querySelectorAll("[data-thank-url]")].find(
+          (el) => el.getAttribute("data-thank-url") === thanksState.url
+        );
+        if (!node) return;
+        const balance = Number(node.getAttribute("data-thank-balance") || "0");
+        if (!Number.isFinite(balance)) return;
+        thanksState.balance = balance;
+        thanksState.balanceDisplay =
+          node.getAttribute("data-thank-balance-display") ||
+          formatThanksAmount(balance);
+        accountThanksBalance = balance;
+        accountThanksBalanceDisplay = thanksState.balanceDisplay;
+        syncThanksButtons(balance, thanksState.balanceDisplay);
+      } catch {
+        // Refresh is best-effort; the timeout notice still explains it.
+      }
+    }
+
     function submitThanksAmount(amount) {
       if (!thanksState || thanksState.sending) return;
       amount = Number(amount);
@@ -875,6 +972,7 @@
       fetch(thanksState.url, {
         method: "POST",
         credentials: "same-origin",
+        signal: AbortSignal.timeout(THANKS_FETCH_TIMEOUT_MS),
         headers: {
           Accept: "application/json",
           "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
@@ -904,8 +1002,9 @@
           thanksState.balanceDisplay =
             result.payload.balanceDisplay ||
             formatThanksAmount(thanksState.balance);
+          accountThanksBalance = thanksState.balance;
+          accountThanksBalanceDisplay = thanksState.balanceDisplay;
           syncThanksButtons(
-            thanksState.url,
             thanksState.balance,
             thanksState.balanceDisplay
           );
@@ -915,7 +1014,17 @@
             "success"
           );
         })
-        .catch((error) => {
+        .catch(async (error) => {
+          // A timed-out POST may still have been applied server-side, so
+          // refresh the balance from a fresh preview before the user can
+          // submit again (the finally block only runs once this settles).
+          if (
+            torrentHash &&
+            error &&
+            (error.name === "TimeoutError" || error.name === "AbortError")
+          ) {
+            await refreshThanksBalance();
+          }
           setThanksNotice(
             error && error.message
               ? error.message
@@ -1140,6 +1249,21 @@
         return;
       }
 
+      // Inline onclick handlers are blocked by the tab's CSP, so markup
+      // that asks for confirmation via onclick="p2pConfirm('url','text')"
+      // is routed through the confirm overlay from here instead.
+      const onclickEl = target.closest("[onclick]");
+      if (onclickEl) {
+        const args = confirmArgsFromOnclick(
+          onclickEl.getAttribute("onclick") || ""
+        );
+        if (args) {
+          event.preventDefault();
+          win.p2pConfirm(args.url, args.text);
+          return;
+        }
+      }
+
       const rater = target.closest("a.rater");
       if (rater) {
         const payload = getVotePayload(rater);
@@ -1158,12 +1282,30 @@
     });
   }
 
+  // The placeholder about:blank document is only safe to overwrite while
+  // it is still the tab's active document — the user may have closed the
+  // tab or navigated it elsewhere while the preview was being fetched.
+  function previewTabWritable(win, placeholderDoc) {
+    if (!win || win.closed || !placeholderDoc) return false;
+    try {
+      return win.document === placeholderDoc;
+    } catch {
+      return false;
+    }
+  }
+
   async function openPreviewTab(hash, link) {
     const title =
       (link.textContent || "").replace(/\s+/g, " ").trim() || "Preview";
     // Open synchronously inside the user gesture so popup blockers allow it;
     // the fetches happen after and we document.write() into this window.
     const win = window.open("about:blank", "_blank");
+    let placeholderDoc = null;
+    try {
+      placeholderDoc = win ? win.document : null;
+    } catch {
+      // Cross-origin or already-gone tab — nothing we can write to.
+    }
     let html;
     let content;
     try {
@@ -1172,9 +1314,10 @@
         content = await fetchPreviewContent(hash);
         cachePreviewTabContent(hash, content);
       }
+      if (!content) throw new Error("Preview response had no content");
       html = buildPreviewTabHtml(content, title);
     } catch {
-      if (win) {
+      if (previewTabWritable(win, placeholderDoc)) {
         win.document.open();
         win.document.write(
           "<!DOCTYPE html><title>Error</title><p>Failed to load preview.</p>"
@@ -1184,12 +1327,12 @@
       return;
     }
 
-    if (win) {
+    if (win && previewTabWritable(win, placeholderDoc)) {
       win.document.open();
       win.document.write(html);
       win.document.close();
-      wirePreviewTab(win);
-    } else {
+      wirePreviewTab(win, hash);
+    } else if (!win) {
       // Popup was blocked — fall back to a blob tab (same-origin, but the
       // opener can no longer reach into it, so interactive bits degrade).
       const blobUrl = URL.createObjectURL(
