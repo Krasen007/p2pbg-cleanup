@@ -7,6 +7,7 @@ A Chrome/Edge (Manifest V3) extension that cleans up torrent index sites — cur
 - **Hides selected categories** - removes rows for XXX, XXX Pictures, BG Amateurs, Hentai, XXX 4K, XXX VR, XXX OF and XXX HD (matched by category name *and* category id), including their preview rows, and auto-submits the category filter on change.
 - **Blocks hidden category images** - `declarativeNetRequest` rules prevent hidden category icons (`xxx*.png`, `hentai*.png`, `*amateur*.png`, `xxhd*.png` under `images/categories/` and `images/smCategories/`) from being fetched.
 - **Hover poster previews** - hovering a torrent title or category icon shows the poster image in a small tooltip that follows the cursor.
+- **Direct details navigation** - torrent title links open the torrent's details page (`/torrents/{hash}`) instead of the site's preview dropdown; a plain click navigates the same tab, while middle clicks and modifier clicks (Ctrl/Cmd/Shift/Alt) open a new tab.
 - **Direct download buttons** - replaces the marketplace "Купи" (Buy) cell with the primary download button from `/api/torrent/preview/{hash}` (the same button used by the site's preview toolbar). Fetches run 6 at a time, viewport rows first, with a 15s timeout per request and up to 3 retry attempts with backoff.
 - **Site-change alarm** - if the site's markup hooks disappear or the preview API stops returning a primary action button, the page background turns pink so breakage is obvious. Check the console for `[P2PBG Cleanup] Site may have changed:` for the reason.
 
@@ -63,7 +64,7 @@ p2pbg, torrent, cleanup, content filter, category filter, download button, poste
 
 ```powershell
 Remove-Item .\p2pbg-cleanup.zip -ErrorAction SilentlyContinue
-Compress-Archive -Path .\manifest.json,.\p2pbg.js,.\p2pbg-bridge.js,.\p2pbg.css,.\zona51.js,.\zona51.css,.\rules.json,.\icon.png -DestinationPath .\p2pbg-cleanup.zip
+Compress-Archive -Path .\manifest.json,.\p2pbg.js,.\p2pbg.css,.\zona51.js,.\zona51.css,.\rules.json,.\icon.png -DestinationPath .\p2pbg-cleanup.zip
 ```
 
 ## Files
@@ -71,8 +72,7 @@ Compress-Archive -Path .\manifest.json,.\p2pbg.js,.\p2pbg-bridge.js,.\p2pbg.css,
 | File            | Purpose                                                         |
 | --------------- | --------------------------------------------------------------- |
 | `manifest.json` | MV3 manifest, icons, per-site content scripts + DNR rule registration |
-| `p2pbg.js`      | p2pbg.com page logic (hiding, hover preview, button promotion, preview tab, alarm) |
-| `p2pbg-bridge.js` | MAIN-world bridge that publishes `torrentIndexConfig` fields to the DOM for `p2pbg.js` |
+| `p2pbg.js`      | p2pbg.com page logic (hiding, hover preview, button promotion, details navigation, alarm) |
 | `p2pbg.css`     | p2pbg.com instant-hide CSS, tooltip styles, pink alarm, download button |
 | `zona51.js`     | zona51.to page logic (XXX card removal, alarm)                          |
 | `zona51.css`    | zona51.to pink alarm                                                   |
