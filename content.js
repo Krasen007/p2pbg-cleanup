@@ -1,6 +1,10 @@
 (() => {
   "use strict";
 
+  // Pages we generate for the standalone preview tab carry this marker;
+  // the cleanup/integrity logic below must not run on them.
+  if (document.documentElement?.dataset.p2pPreviewTab === "1") return;
+
   const IS_P2PBG = /(^|\.)p2pbg\.com$/.test(location.hostname);
   const IS_ZONA = /(^|\.)zona51\.to$/.test(location.hostname);
 
@@ -627,6 +631,636 @@
     }
   }
 
+  // ---------- open torrent preview in a new tab ----------
+  // Title links call showPreview(hash) inline, which toggles the drawer row.
+  // We intercept click/auxclick in the capture phase (before the inline
+  // handler), fetch /api/torrent/preview/{hash} — the same payload the
+  // drawer uses — and write it into a new tab that recreates the page
+  // environment the preview markup expects: all of the site's stylesheets,
+  // the page backdrop, and the modal overlays. The tab's CSP (inherited from
+  // the opener) forbids scripts, so interactivity is wired from here —
+  // about:blank is same-origin and fully reachable via win.document.
+  const previewTabCache = new Map();
+
+  function escapeHtmlText(value) {
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // The site scatters <link>/<style> through the body (e.g. torrent-index.css
+  // sits next to the torrent table), so collect them document-wide and dedupe.
+  function collectPreviewTabStyles() {
+    const seen = new Set();
+    const parts = [];
+    document
+      .querySelectorAll("link[rel='stylesheet'], style")
+      .forEach((el) => {
+        const key =
+          el.tagName === "LINK"
+            ? el.href
+            : el.textContent.length > 4000
+              ? el.textContent.slice(0, 4000)
+              : el.textContent;
+        if (seen.has(key)) return;
+        seen.add(key);
+        parts.push(el.outerHTML);
+      });
+    return parts.join("");
+  }
+
+  function collectPreviewTabBodyExtras() {
+    const parts = [];
+    ["catalogue-trailer-modal", "torrent-thanks-modal", "p2p-confirm"].forEach(
+      (id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        // The site's trailer iframe carries both `allow="…fullscreen…"` and a
+        // legacy `allowfullscreen` attribute; the browser warns that `allow`
+        // takes precedence, so drop the redundant one.
+        parts.push(
+          el.outerHTML.replace(/\s+allowfullscreen(="[^"]*")?/gi, "")
+        );
+      }
+    );
+    return parts.join("");
+  }
+
+  // The page backdrop comes from theme CSS/JS; read the computed values so
+  // the standalone tab matches whatever theme the user has active.
+  function collectPageBackground() {
+    const read = (el) => {
+      const cs = getComputedStyle(el);
+      const decls = [];
+      if (cs.backgroundColor && cs.backgroundColor !== "rgba(0, 0, 0, 0)") {
+        decls.push(`background-color:${cs.backgroundColor};`);
+      }
+      if (cs.backgroundImage && cs.backgroundImage !== "none") {
+        decls.push(`background-image:${cs.backgroundImage};`);
+        decls.push(`background-repeat:${cs.backgroundRepeat};`);
+        decls.push(`background-position:${cs.backgroundPosition};`);
+        decls.push(`background-size:${cs.backgroundSize};`);
+        decls.push(`background-attachment:${cs.backgroundAttachment};`);
+      }
+      return decls.join("");
+    };
+    // The body's theme backdrop wins; fall back to the root element.
+    return read(document.body) || read(document.documentElement);
+  }
+
+  function buildPreviewTabHtml(content, title) {
+    return (
+      "<!DOCTYPE html><html data-p2p-preview-tab=\"1\"><head>" +
+      '<meta charset="utf-8">' +
+      `<base href="${location.origin}/">` +
+      `<title>${escapeHtmlText(title)}</title>` +
+      collectPreviewTabStyles() +
+      `</head><body class="${escapeHtmlText(document.body.className)}">` +
+      `<style>body{${collectPageBackground()}}` +
+      ".p2p-preview-wrap{padding:16px;max-width:1100px;margin:0 auto;}</style>" +
+      `<div class="torrent-card__preview-inner p2p-preview-wrap">${content}</div>` +
+      collectPreviewTabBodyExtras() +
+      `</body></html>`
+    );
+  }
+
+  // Ports of the behaviours the site's torrent-index.js / rating.js provide,
+  // re-targeted at the preview tab's document. Everything runs in this
+  // (opener) realm, so fetches carry the session cookies and CSRF token.
+  function wirePreviewTab(win) {
+    const doc = win.document;
+    const config = window.torrentIndexConfig || {};
+    const thanksMessages = config.thanksMessages || {};
+    const favoriteMessages = config.favoriteMessages || {};
+    const favoriteRoutes = config.favoriteRoutes || {};
+    const csrfToken =
+      document.querySelector('meta[name="csrf-token"]')?.content || "";
+
+    const byId = (id) => doc.getElementById(id);
+    const trailerModal = byId("catalogue-trailer-modal");
+    const trailerTitleNode = byId("catalogue-trailer-title");
+    const trailerFrame = byId("catalogue-trailer-frame");
+    const trailerExternalLink = byId("catalogue-trailer-external");
+    const thanksModal = byId("torrent-thanks-modal");
+    const thanksTitleNode = byId("torrent-thanks-title");
+    const thanksBalanceNode = byId("torrent-thanks-balance");
+    const thanksPresetsNode = byId("torrent-thanks-presets");
+    const thanksCustomInput = byId("torrent-thanks-custom-amount");
+    const thanksSubmitButton = byId("torrent-thanks-submit");
+    const thanksNoticeNode = byId("torrent-thanks-notice");
+    const confirmOverlay = byId("p2p-confirm");
+    const confirmMessage = byId("p2p-confirm-message");
+    const confirmYes = byId("p2p-confirm-yes");
+    const confirmNo = byId("p2p-confirm-no");
+
+    // Inline onclick handlers in the preview markup call window.p2pConfirm.
+    let pendingUrl = "";
+    win.p2pConfirm = function (url, text) {
+      pendingUrl = url || "";
+      if (confirmMessage) confirmMessage.textContent = text || "";
+      if (confirmOverlay) confirmOverlay.style.display = "block";
+      return false;
+    };
+    function closeConfirm() {
+      if (confirmOverlay) confirmOverlay.style.display = "none";
+      pendingUrl = "";
+    }
+    confirmYes?.addEventListener("click", () => {
+      if (pendingUrl && pendingUrl.submit) pendingUrl.submit();
+      else if (pendingUrl) win.location.href = pendingUrl;
+      closeConfirm();
+    });
+    confirmNo?.addEventListener("click", closeConfirm);
+    confirmOverlay?.addEventListener("click", (e) => {
+      if (e.target === confirmOverlay) closeConfirm();
+    });
+
+    // --- trailer modal ---
+    function closeTrailerModal() {
+      if (!trailerModal) return;
+      trailerModal.classList.remove("is-visible");
+      trailerModal.hidden = true;
+      if (trailerFrame) trailerFrame.src = "";
+      doc.body.style.overflow = "";
+    }
+    function openTrailerModal(button) {
+      if (!trailerModal || !button) return;
+      const embedUrl = button.getAttribute("data-trailer-embed-url") || "";
+      if (!embedUrl) return;
+      if (trailerTitleNode)
+        trailerTitleNode.textContent =
+          button.getAttribute("data-trailer-title") || "";
+      if (trailerFrame) trailerFrame.src = embedUrl;
+      if (trailerExternalLink)
+        trailerExternalLink.href =
+          button.getAttribute("data-trailer-external-url") || embedUrl;
+      trailerModal.hidden = false;
+      trailerModal.classList.add("is-visible");
+      doc.body.style.overflow = "hidden";
+    }
+
+    // --- thanks modal ---
+    let thanksState = null;
+    function formatThanksAmount(value) {
+      const numeric = Number(value || 0);
+      if (!Number.isFinite(numeric)) return "0";
+      return Math.abs(numeric - Math.round(numeric)) < 0.00001
+        ? String(Math.round(numeric))
+        : numeric.toFixed(2);
+    }
+    function setThanksNotice(message, tone) {
+      if (!thanksNoticeNode) return;
+      thanksNoticeNode.textContent = message || "";
+      thanksNoticeNode.hidden = !message;
+      thanksNoticeNode.setAttribute("data-tone", tone || "");
+    }
+    function syncThanksButtons(url, balance, balanceDisplay) {
+      doc.querySelectorAll("[data-thank-url]").forEach((node) => {
+        if ((node.getAttribute("data-thank-url") || "") !== url) return;
+        node.setAttribute("data-thank-balance", String(balance));
+        node.setAttribute("data-thank-balance-display", balanceDisplay);
+      });
+    }
+    function updateThanksSubmitState() {
+      if (!thanksSubmitButton || !thanksState) return;
+      if (thanksState.sending) {
+        thanksSubmitButton.disabled = true;
+        return;
+      }
+      const amount = thanksCustomInput
+        ? Number(thanksCustomInput.value)
+        : Number.NaN;
+      thanksSubmitButton.disabled =
+        !Number.isFinite(amount) ||
+        amount <= 0 ||
+        amount > thanksState.balance;
+    }
+    function renderThanksPresets() {
+      if (!thanksPresetsNode || !thanksBalanceNode || !thanksState) return;
+      thanksBalanceNode.textContent = thanksState.balanceDisplay;
+      thanksPresetsNode.textContent = "";
+      thanksState.presets.forEach((amount) => {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.className = "catalogue-trailer-button torrent-thanks-button";
+        button.textContent = (thanksMessages.sendSb || "").replace(
+          ":amount",
+          formatThanksAmount(amount)
+        );
+        button.disabled =
+          thanksState.sending || amount > thanksState.balance;
+        button.addEventListener("click", () => submitThanksAmount(amount));
+        thanksPresetsNode.appendChild(button);
+      });
+      updateThanksSubmitState();
+    }
+    function closeThanksModal() {
+      if (!thanksModal || (thanksState && thanksState.sending)) return;
+      thanksModal.classList.remove("is-visible");
+      thanksModal.hidden = true;
+      thanksState = null;
+      if (thanksCustomInput) thanksCustomInput.value = "";
+      setThanksNotice("", "");
+      doc.body.style.overflow = "";
+    }
+    function openThanksModal(button) {
+      if (!thanksModal) return;
+      thanksState = {
+        url: button.getAttribute("data-thank-url") || "",
+        title:
+          button.getAttribute("data-thank-title") ||
+          thanksMessages.title ||
+          "",
+        balance: Number(button.getAttribute("data-thank-balance") || "0"),
+        balanceDisplay:
+          button.getAttribute("data-thank-balance-display") || "0",
+        presets: (button.getAttribute("data-thank-presets") || "")
+          .split(",")
+          .map((v) => Number(v))
+          .filter((v) => Number.isFinite(v) && v > 0),
+        sending: false,
+      };
+      if (thanksTitleNode) thanksTitleNode.textContent = thanksState.title;
+      if (thanksCustomInput) thanksCustomInput.value = "";
+      setThanksNotice(
+        thanksState.balance <= 0 ? thanksMessages.noBalance : "",
+        thanksState.balance <= 0 ? "error" : ""
+      );
+      renderThanksPresets();
+      thanksModal.hidden = false;
+      thanksModal.classList.add("is-visible");
+      doc.body.style.overflow = "hidden";
+    }
+    function submitThanksAmount(amount) {
+      if (!thanksState || thanksState.sending) return;
+      amount = Number(amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        setThanksNotice(thanksMessages.invalidAmount, "error");
+        return;
+      }
+      if (amount > thanksState.balance) {
+        setThanksNotice(thanksMessages.insufficient, "error");
+        return;
+      }
+      thanksState.sending = true;
+      setThanksNotice("", "");
+      renderThanksPresets();
+      fetch(thanksState.url, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "X-CSRF-TOKEN": thanksModal
+            ? thanksModal.getAttribute("data-csrf") || csrfToken
+            : csrfToken,
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body: new URLSearchParams({ amount: String(amount) }),
+      })
+        .then((response) =>
+          response
+            .json()
+            .catch(() => ({
+              ok: false,
+              message: thanksMessages.invalidResponse,
+            }))
+            .then((payload) => ({ httpOk: response.ok, payload }))
+        )
+        .then((result) => {
+          if (!result.httpOk || result.payload.ok !== true) {
+            throw new Error(
+              result.payload.message || thanksMessages.failed
+            );
+          }
+          thanksState.balance = Number(result.payload.balance || 0);
+          thanksState.balanceDisplay =
+            result.payload.balanceDisplay ||
+            formatThanksAmount(thanksState.balance);
+          syncThanksButtons(
+            thanksState.url,
+            thanksState.balance,
+            thanksState.balanceDisplay
+          );
+          if (thanksCustomInput) thanksCustomInput.value = "";
+          setThanksNotice(
+            result.payload.message || thanksMessages.successFallback,
+            "success"
+          );
+        })
+        .catch((error) => {
+          setThanksNotice(
+            error && error.message
+              ? error.message
+              : thanksMessages.failed,
+            "error"
+          );
+        })
+        .finally(() => {
+          thanksState.sending = false;
+          renderThanksPresets();
+        });
+    }
+
+    // --- favorites ---
+    function showToast(message, type) {
+      const toast = doc.createElement("div");
+      toast.textContent = message;
+      toast.style.cssText =
+        "position:fixed;top:16px;right:16px;z-index:9999;padding:12px 18px;border-radius:6px;font-size:13px;font-weight:700;box-shadow:0 4px 16px rgba(0,0,0,0.18);transition:opacity 0.3s ease;opacity:0;";
+      if (type === "success") {
+        toast.style.background = "#16723c";
+        toast.style.color = "#fff";
+      } else if (type === "error") {
+        toast.style.background = "#c91c1c";
+        toast.style.color = "#fff";
+      } else {
+        toast.style.background = "var(--p2p-poll-feedback-bg, #edf3f8)";
+        toast.style.color = "var(--p2p-poll-card-text, #182538)";
+      }
+      doc.body.appendChild(toast);
+      requestAnimationFrame(() => {
+        toast.style.opacity = "1";
+      });
+      setTimeout(() => {
+        toast.style.opacity = "0";
+        setTimeout(() => toast.remove(), 300);
+      }, 3000);
+    }
+    function syncFavoriteButtons(torrentId, isFavorited) {
+      const label = isFavorited
+        ? favoriteMessages.inFavorites
+        : favoriteMessages.addFavorites;
+      doc.querySelectorAll("[data-favorite-toggle]").forEach((node) => {
+        if (
+          parseInt(node.getAttribute("data-torrent-id") || "0", 10) !==
+          torrentId
+        ) {
+          return;
+        }
+        if (isFavorited) {
+          const link = doc.createElement("a");
+          link.href = favoriteRoutes.index || "/favorites";
+          link.className = node.className;
+          link.style.textDecoration = "none";
+          link.textContent = label;
+          node.replaceWith(link);
+          return;
+        }
+        node.textContent = label;
+        node.setAttribute("data-is-favorited", isFavorited ? "1" : "0");
+      });
+    }
+    function openFavoriteUpgrade(button, message, url) {
+      const upgradeUrl =
+        url ||
+        button.getAttribute("data-favorite-upgrade-url") ||
+        favoriteRoutes.upgrade ||
+        "/marketplace";
+      const upgradeMessage =
+        message ||
+        button.getAttribute("data-favorite-upgrade-message") ||
+        favoriteMessages.upgradeRequired ||
+        "Favorites are available for Super User and above. Open the Store?";
+      if (typeof win.p2pConfirm === "function") {
+        win.p2pConfirm(upgradeUrl, upgradeMessage);
+        return;
+      }
+      if (win.confirm(upgradeMessage)) win.location.href = upgradeUrl;
+    }
+    async function handleFavoriteToggle(button) {
+      if (button.getAttribute("data-favorite-upgrade") === "1") {
+        openFavoriteUpgrade(button);
+        return;
+      }
+      const torrentId = parseInt(
+        button.getAttribute("data-torrent-id") || "0",
+        10
+      );
+      const hash = button.getAttribute("data-torrent-hash") || "";
+      if (!torrentId) return;
+      button.disabled = true;
+      try {
+        const res = await fetch(favoriteRoutes.toggle, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-CSRF-TOKEN": csrfToken,
+            "X-Requested-With": "XMLHttpRequest",
+          },
+          body: JSON.stringify({ torrent_id: torrentId }),
+        });
+        const data = await res.json();
+        if (!res.ok && data && data.code === "favorites_upgrade_required") {
+          openFavoriteUpgrade(button, data.message, data.upgrade_url);
+          return;
+        }
+        if (!res.ok || !data.success) {
+          throw new Error(data.message || favoriteMessages.failed);
+        }
+        const isFavorited = data.action === "added";
+        syncFavoriteButtons(torrentId, isFavorited);
+        if (hash) previewTabCache.delete(hash);
+        if (!isFavorited) {
+          showToast(
+            favoriteMessages.removedSuccess || "Removed from favorites",
+            "success"
+          );
+        }
+      } catch (error) {
+        showToast(
+          error && error.message ? error.message : favoriteMessages.failed,
+          "error"
+        );
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    // --- star ratings (rating.js port) ---
+    function getVotePayload(link) {
+      try {
+        const url = new URL(link.href, location.origin);
+        const vote = url.searchParams.get("j") || "";
+        const hash = url.searchParams.get("q") || "";
+        const token = url.searchParams.get("t") || "";
+        const units = url.searchParams.get("c") || "5";
+        if (!vote || !hash || !token || !units) return null;
+        return { vote, hash, token, units };
+      } catch {
+        return null;
+      }
+    }
+    function applyRpcResponse(text) {
+      const sep = text.indexOf("|");
+      if (sep === -1) return false;
+      const target = doc.getElementById(text.slice(0, sep));
+      if (!target) return false;
+      target.innerHTML = text.slice(sep + 1);
+      return true;
+    }
+    async function sendVote(payload, fallbackUrl) {
+      const list = doc.getElementById("unit_ul" + payload.hash);
+      if (list) list.innerHTML = '<div class="loading"></div>';
+      const params = new URLSearchParams({
+        j: payload.vote,
+        q: payload.hash,
+        t: payload.token,
+        c: payload.units,
+      });
+      try {
+        const response = await fetch("/rpc.php?" + params.toString(), {
+          method: "GET",
+          credentials: "same-origin",
+          headers: { "X-Requested-With": "XMLHttpRequest" },
+        });
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        const text = await response.text();
+        if (!applyRpcResponse(text)) throw new Error("Unexpected RPC response");
+      } catch {
+        win.location.href = fallbackUrl;
+      }
+    }
+
+    // --- delegation ---
+    doc.addEventListener("click", (event) => {
+      const target = event.target;
+      if (!(target instanceof win.Element)) return;
+
+      const trailerButton = target.closest("[data-trailer-open]");
+      if (trailerButton) {
+        event.preventDefault();
+        openTrailerModal(trailerButton);
+        return;
+      }
+      const thanksButton = target.closest("[data-thank-open]");
+      if (thanksButton) {
+        event.preventDefault();
+        openThanksModal(thanksButton);
+        return;
+      }
+      const favoriteButton = target.closest("[data-favorite-toggle]");
+      if (favoriteButton) {
+        event.preventDefault();
+        handleFavoriteToggle(favoriteButton);
+        return;
+      }
+      if (target.closest("[data-trailer-close]")) {
+        event.preventDefault();
+        closeTrailerModal();
+        return;
+      }
+      if (target.closest("[data-thank-close]")) {
+        event.preventDefault();
+        closeThanksModal();
+        return;
+      }
+      if (thanksSubmitButton && target.closest("#torrent-thanks-submit")) {
+        event.preventDefault();
+        submitThanksAmount(
+          thanksCustomInput ? Number(thanksCustomInput.value) : NaN
+        );
+        return;
+      }
+      if (trailerModal && event.target === trailerModal) {
+        closeTrailerModal();
+        return;
+      }
+      if (thanksModal && event.target === thanksModal) {
+        closeThanksModal();
+        return;
+      }
+
+      const rater = target.closest("a.rater");
+      if (rater) {
+        const payload = getVotePayload(rater);
+        if (payload) {
+          event.preventDefault();
+          sendVote(payload, rater.href);
+        }
+      }
+    });
+
+    thanksCustomInput?.addEventListener("input", updateThanksSubmitState);
+    win.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      if (trailerModal && !trailerModal.hidden) closeTrailerModal();
+      else if (thanksModal && !thanksModal.hidden) closeThanksModal();
+    });
+  }
+
+  async function openPreviewTab(hash, link) {
+    const title =
+      (link.textContent || "").replace(/\s+/g, " ").trim() || "Preview";
+    // Open synchronously inside the user gesture so popup blockers allow it;
+    // the fetches happen after and we document.write() into this window.
+    const win = window.open("about:blank", "_blank");
+    let html;
+    let content;
+    try {
+      content = previewTabCache.get(hash);
+      if (content == null) {
+        const res = await fetch(
+          `/api/torrent/preview/${encodeURIComponent(hash)}`,
+          {
+            credentials: "same-origin",
+            headers: { Accept: "application/json" },
+            signal: AbortSignal.timeout(15000),
+          }
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        content = data?.content || "";
+        previewTabCache.set(hash, content);
+      }
+      html = buildPreviewTabHtml(content, title);
+    } catch {
+      if (win) {
+        win.document.open();
+        win.document.write(
+          "<!DOCTYPE html><title>Error</title><p>Failed to load preview.</p>"
+        );
+        win.document.close();
+      }
+      return;
+    }
+
+    if (win) {
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+      wirePreviewTab(win);
+    } else {
+      // Popup was blocked — fall back to a blob tab (same-origin, but the
+      // opener can no longer reach into it, so interactive bits degrade).
+      const blobUrl = URL.createObjectURL(
+        new Blob([html], { type: "text/html" })
+      );
+      window.open(blobUrl, "_blank");
+    }
+  }
+
+  function handlePreviewLinkClick(event) {
+    if (event.type === "auxclick" && event.button !== 1) return;
+    const target = event.target;
+    const link =
+      target instanceof Element ? target.closest("a[href]") : null;
+    if (!link || !isTitleLink(link)) return;
+
+    const hash =
+      link.closest("[data-preview-card]")?.getAttribute("data-preview-card") ||
+      (link.getAttribute("onclick") || "").match(/showPreview\('([^']+)'\)/)?.[1];
+    if (!hash) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    openPreviewTab(hash, link);
+  }
+
   function clean() {
     if (IS_P2PBG) {
       removeRecommendedBlocks();
@@ -641,6 +1275,11 @@
       cleanZona();
       checkZonaIntegrity();
     }
+  }
+
+  if (IS_P2PBG) {
+    document.addEventListener("click", handlePreviewLinkClick, true);
+    document.addEventListener("auxclick", handlePreviewLinkClick, true);
   }
 
   clean();
