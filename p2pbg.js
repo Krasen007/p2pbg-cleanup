@@ -222,11 +222,20 @@
   }
 
   function preloadSrc(src) {
-    if (!src || preloadedSrcs.has(src) || posterObjectUrls.has(src)) return;
-    if (posterFetchInFlight.has(src)) return;
+    if (!src || preloadedSrcs.has(src)) return;
     preloadedSrcs.add(src);
-    posterFetchInFlight.add(src);
 
+    // Warm the HTTP cache unconditionally — works for cross-origin
+    // posters where fetch() would fail CORS.
+    const img = new Image();
+    img.decoding = "async";
+    img.loading = "eager";
+    img.src = src;
+
+    // Additionally keep the bytes when a same-origin fetch succeeds, so
+    // re-hovering never depends on the host's cache headers.
+    if (posterObjectUrls.has(src) || posterFetchInFlight.has(src)) return;
+    posterFetchInFlight.add(src);
     fetch(src, { credentials: "same-origin" })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -251,8 +260,8 @@
         }
       })
       .catch(() => {
-        // Allow a later schedule to retry failed downloads.
-        preloadedSrcs.delete(src);
+        // Blob caching is best-effort; the Image() warm above already
+        // ran, so leave preloadedSrcs alone.
       })
       .finally(() => posterFetchInFlight.delete(src));
   }
@@ -710,6 +719,8 @@
       wirePreviewHover();
       wireCategoryAutoSubmit();
       wireDetailsNavigation();
+      // Download posters as rows appear — preloadedSrcs dedupes repeats.
+      preloadAllPosterImages();
       promoteDownloadButtons();
       checkSiteIntegrity();
     }
@@ -721,17 +732,6 @@
   }
 
   clean();
-
-  // Start downloading posters on page load; schedulePosterPreload() runs
-  // again after button promotion for rows that arrive later (preloadedSrcs
-  // dedupes the overlap).
-  if (IS_P2PBG) {
-    if (typeof requestIdleCallback === "function") {
-      requestIdleCallback(preloadAllPosterImages, { timeout: 3000 });
-    } else {
-      setTimeout(preloadAllPosterImages, 300);
-    }
-  }
 
   // Throttle clean() so bursts of DOM mutations (infinite scroll, live
   // updates) don't trigger a full document scan on every animation frame.
